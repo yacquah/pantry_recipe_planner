@@ -59,15 +59,24 @@ final class PantryUITests: XCTestCase {
         return app
     }
 
-    /// Scrolls until a named row is actually on screen.
+    /// Scrolls until a named row is actually on screen, and clear of the tab bar.
     ///
     /// `waitForExistence` is satisfied by an element that exists off the
     /// bottom of a list, and swiping one of those does nothing at all — which
     /// looks exactly like a broken swipe gesture.
+    ///
+    /// `isHittable` is not enough either. iOS 26's tab bar floats over the
+    /// list rather than ending it, so a row half under the bar still counts as
+    /// hittable — and a swipe aimed at its middle lands on the bar instead.
     @MainActor
     private func row(_ label: String, in app: XCUIApplication) -> XCUIElement {
         let cell = app.cells.containing(.staticText, identifier: label).firstMatch
-        for _ in 0..<10 where !(cell.exists && cell.isHittable) {
+        let tabBar = app.tabBars.firstMatch
+        func clear() -> Bool {
+            guard cell.exists, cell.isHittable else { return false }
+            return !tabBar.exists || cell.frame.maxY <= tabBar.frame.minY
+        }
+        for _ in 0..<10 where !clear() {
             app.swipeUp()
         }
         return cell
