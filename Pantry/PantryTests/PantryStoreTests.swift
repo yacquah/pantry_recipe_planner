@@ -245,4 +245,270 @@ struct PantryStoreTests {
             #expect(store.errorMessage != nil, "and it says why rather than failing silently")
         }
     }
+
+    /// The scan flow moves on only when this says true, so it has to say
+    /// false when nothing landed.
+    @Test("a save that fails says so instead of claiming it landed")
+    func failedSaveReportsFalse() {
+        withStore { store in
+            let landed = store.capture(CaptureRequest(verbatim: "500", name: "Mystery", quantity: 500))
+
+            #expect(landed == false, "500 of what? capture refuses it")
+            #expect(store.errorMessage != nil)
+            #expect(store.stock.isEmpty)
+        }
+    }
+
+    // MARK: - Barcodes
+
+    /// The Cheerios box from PantryCore's own tests: printed as the 12-digit
+    /// UPC-A, read by iOS as this 13-digit EAN.
+    private let cheerios = "0016000275287"
+    private let nutella = "3017620422003"
+
+    private let nutellaProposal = ProductProposal(
+        name: "Nutella", brand: "Ferrero",
+        size: PackageSize(baseUnit: "g", sizePerUnit: 400),
+        printedQuantity: "400 g"
+    )
+
+    /// A store whose "network" is a stub that answers `outcome` and writes
+    /// down every key it was asked about.
+    ///
+    /// The database URL is handed to the body too, so a check can open its
+    /// own connection and read the raw rows the screens never show.
+    private func withScanningStore(
+        answering outcome: LookupOutcome = .unreachable(reason: "no network in tests"),
+        _ body: (PantryStore, LookupLog, URL) async throws -> Void
+    ) async rethrows {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("scan-test-\(UUID().uuidString).db")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let log = LookupLog()
+        let store = PantryStore(databaseURL: url, schedulesNotifications: false) { key in
+            await log.record(key)
+            return outcome
+        }
+        store.start()
+        try await body(store, log, url)
+    }
+
+    /// A box of Cheerios already in the pantry, captured from its barcode.
+    private func captureCheerios(into store: PantryStore) {
+        store.capture(CaptureRequest(
+            verbatim: "Cheerios General Mills 510 g",
+            name: "Cheerios",
+            brand: "General Mills",
+            baseUnit: "g",
+            shelfLifeClass: "ambient_stable",
+            quantity: 510,
+            precision: "derived",
+            deviceId: "ios",
+            scannedBarcode: "016000275287",
+            barcodeKey: cheerios,
+            lookupStatus: "resolved",
+            lookupPayload: "{}",
+            unitsPerContainer: 1,
+            sizePerUnit: 510
+        ))
+    }
+
+    /// ADR 005: the second box of something should not need a signal.
+    @Test("a barcode seen before is recognised locally, without asking the network")
+    func knownBarcodeIsLocal() async {
+        await withScanningStore { store, log, _ in
+            captureCheerios(into: store)
+
+            let draft = await store.lookUp(barcode: cheerios, symbology: .ean13)
+
+            guard case .known(let product, let scanned, let key) = draft else {
+                Issue.record("expected a local match, got \(draft)")
+                return
+            }
+            #expect(product.name == "Cheerios")
+            #expect(product.lastSizePerUnit == 510)
+            #expect(scanned == cheerios)
+            #expect(key == cheerios, "the typed UPC-A and the scanned EAN-13 are one key")
+            #expect(await log.keys.isEmpty, "no request was made")
+        }
+    }
+
+    @Test("an unknown barcode comes back as the lookup's proposal")
+    func unknownBarcodeIsProposed() async {
+        await withScanningStore(
+            answering: .found(nutellaProposal, payload: #"{"status":1}"#)
+        ) { store, log, _ in
+            let draft = await store.lookUp(barcode: nutella, symbology: .ean13)
+
+            guard case .found(let proposal, let payload, _, let key) = draft else {
+                Issue.record("expected a proposal, got \(draft)")
+                return
+            }
+            #expect(proposal == nutellaProposal)
+            #expect(payload == #"{"status":1}"#)
+            #expect(key == nutella)
+            #expect(await log.keys == [nutella], "asked once, by the normalised key")
+        }
+    }
+
+    /// A proposal fills in what a label can say — name, brand, size — and
+    /// leaves what it cannot say unknown. Open Food Facts has no idea whether
+    /// this jar is in a cupboard or a fridge.
+    @Test("a proposal fills in the size, but never guesses how the food keeps")
+    func proposalNeverGuessesClass() async {
+        await withScanningStore(
+            answering: .found(nutellaProposal, payload: #"{"status":1}"#)
+        ) { store, _, _ in
+            let form = BarcodeForm(draft: await store.lookUp(barcode: nutella, symbology: .ean13))
+
+            #expect(form.name == "Nutella")
+            #expect(form.usesPackageSize)
+            #expect(form.precision == "derived", "a total worked out from a printed size")
+            #expect(form.shelfLifeClass == nil, "Not sure yet, until somebody says")
+            #expect(form.request.quantity == 400)
+            #expect(form.request.lookupStatus == "resolved")
+        }
+    }
+
+    @Test("a code that fails its check digit is refused before any lookup")
+    func invalidCodeNeverLooksUp() async {
+        await withScanningStore { store, log, _ in
+            let typo = await store.lookUp(barcode: "0016000275288", symbology: .unknown)
+            let nonsense = await store.lookUp(barcode: "hello", symbology: .unknown)
+
+            guard case .invalid(let scanned) = typo else {
+                Issue.record("expected the typo to be refused, got \(typo)")
+                return
+            }
+            #expect(scanned == "0016000275288")
+            if case .invalid = nonsense {} else {
+                Issue.record("expected letters to be refused, got \(nonsense)")
+            }
+            #expect(await log.keys.isEmpty, "a misread costs a retry, not a request")
+        }
+    }
+
+    /// ADR 005's "record now, resolve later", end to end: no answer, so the
+    /// item lands with what the person typed, and the raw row keeps the code
+    /// and says it is still waiting.
+    @Test("an unreachable lookup is saved as pending, barcode and all")
+    func unreachableSavedAsPending() async throws {
+        try await withScanningStore(answering: .unreachable(reason: "offline")) { store, _, url in
+            // Typed as printed on the box, in its groups.
+            let draft = await store.lookUp(barcode: "0 16000 27528 7", symbology: .unknown)
+            guard case .unreachable(let reason, _, _) = draft else {
+                Issue.record("expected unreachable, got \(draft)")
+                return
+            }
+            #expect(reason == "offline")
+
+            var form = BarcodeForm(draft: draft)
+            #expect(form.name.isEmpty, "nothing to propose, so nothing is")
+            form.name = "Cheerios"
+            #expect(store.capture(form.request))
+
+            let db = try Database(path: url.path)
+            let raw = try #require(try db.query("""
+                SELECT source, barcode, lookup_status, lookup_at,
+                       json_extract(payload, '$.lookup') AS lookup
+                  FROM raw_capture
+                """).first)
+            #expect(raw.string("source") == "barcode")
+            #expect(raw.string("barcode") == "0 16000 27528 7", "verbatim, spaces and all")
+            #expect(raw.string("lookup_status") == "pending")
+            #expect(raw.string("lookup_at") == nil, "it was never answered")
+            #expect(raw.string("lookup") == nil, "an unreachable server said nothing")
+
+            let link = try #require(try db.query(
+                "SELECT product_id FROM product_barcode WHERE barcode = ?", [.text(cheerios)]
+            ).first)
+            let item = try #require(store.stock.first { $0.name == "Cheerios" })
+            #expect(link.int("product_id") == item.productId,
+                    "the next scan will find this product by its key")
+
+            let product = try #require(try db.query("SELECT needs_review FROM product").first)
+            #expect(product.int("needs_review") == 1, "its class is unknown, so it asks")
+        }
+    }
+
+    /// ADR 007: a lot is one purchase. Two shopping trips, two lots — but one
+    /// product, because the barcode says it is the same food.
+    @Test("saving the same code twice gives one product and two lots")
+    func sameCodeTwice() async throws {
+        let cheeriosProposal = ProductProposal(
+            name: "Cheerios", brand: "General Mills",
+            size: PackageSize(baseUnit: "g", sizePerUnit: 510), printedQuantity: "18 oz (510 g)")
+
+        try await withScanningStore(
+            answering: .found(cheeriosProposal, payload: #"{"status":1}"#)
+        ) { store, log, url in
+            let first = await store.lookUp(barcode: cheerios, symbology: .ean13)
+            #expect(store.capture(BarcodeForm(draft: first).request))
+
+            let second = await store.lookUp(barcode: cheerios, symbology: .ean13)
+            guard case .known = second else {
+                Issue.record("the second box should be recognised, got \(second)")
+                return
+            }
+            var form = BarcodeForm(draft: second)
+            form.howMany = 2
+            #expect(store.capture(form.request))
+
+            #expect(await log.keys == [cheerios], "only the first box needed the network")
+
+            let lots = store.stock.filter { $0.name == "Cheerios" }
+            #expect(lots.count == 2)
+            #expect(Set(lots.map(\.productId)).count == 1)
+            #expect(Set(lots.compactMap(\.balance)) == [510, 1020])
+
+            let db = try Database(path: url.path)
+            #expect(try db.query("SELECT COUNT(*) AS n FROM product").first?.int("n") == 1)
+            let sources = try db.query("""
+                SELECT json_extract(payload, '$.lookup.source') AS source
+                  FROM raw_capture WHERE lookup_status = 'resolved'
+                 ORDER BY captured_at, id
+                """).map { $0.string("source") }
+            #expect(sources == [nil, "local"], "the second answer came from the phone")
+        }
+    }
+
+    /// The unit belongs to the product. Letting a rescan pick another one
+    /// would put millilitres of cereal into a ledger counted in grams.
+    @Test("a known product keeps its base unit")
+    func knownProductKeepsUnit() async {
+        await withScanningStore { store, _, _ in
+            captureCheerios(into: store)
+
+            let form = BarcodeForm(draft: await store.lookUp(barcode: cheerios, symbology: .ean13))
+            #expect(form.fixedUnit == "g")
+            #expect(form.isQuickReview)
+            #expect(form.lastPackage == "510 g")
+            #expect(form.request.baseUnit == "g")
+
+            #expect(store.capture(form.request))
+            #expect(store.stock.filter { $0.name == "Cheerios" }.allSatisfy { $0.baseUnit == "g" })
+
+            // A product that never had a unit has none to keep, so the
+            // person may choose one rather than being stuck without.
+            let lipton = KnownProduct(
+                id: 1, name: "Lipton box", brand: nil, baseUnit: nil,
+                shelfLifeClass: nil, lastSizePerUnit: nil, lastUnitsPerContainer: nil)
+            let unitless = BarcodeForm(draft: .known(lipton, scanned: nutella, key: nutella))
+            #expect(unitless.fixedUnit == nil)
+        }
+    }
+}
+
+/// Every key the stub lookup was asked about.
+///
+/// An actor because the stub is `@Sendable`: the store may run it off the
+/// main actor, and a plain array captured by it would be written from one
+/// thread and read from another with nothing ordering the two.
+private actor LookupLog {
+    private(set) var keys: [String] = []
+
+    func record(_ key: String) {
+        keys.append(key)
+    }
 }

@@ -193,7 +193,9 @@ struct CaptureSheet: View {
         )
     }
 
-    private static let iso: DateFormatter = {
+    /// Not private: a scanned item's label date is written the same way
+    /// (`BarcodeForm`), and two formatters could drift apart.
+    static let iso: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"

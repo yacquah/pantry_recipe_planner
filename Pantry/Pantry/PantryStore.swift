@@ -57,9 +57,26 @@ final class PantryStore {
     /// exercised without one is a store nobody writes tests for.
     private let schedulesNotifications: Bool
 
-    init(databaseURL: URL? = nil, schedulesNotifications: Bool = true) {
+    /// Asks the outside world what a barcode is. Open Food Facts unless a
+    /// test says otherwise.
+    ///
+    /// Injected for the same reason as the database path: a test that needs
+    /// the network passes or fails on the café's Wi-Fi, not on the code. The
+    /// closure is `@Sendable` because whatever runs it may not be on the
+    /// main actor — a request in flight is exactly the kind of work that
+    /// should not hold up the screen.
+    private let lookup: @Sendable (String) async -> LookupOutcome
+
+    /// Every parameter has a default, so `PantryStore()` in the app and the
+    /// two-argument form in the older tests compile unchanged.
+    init(
+        databaseURL: URL? = nil,
+        schedulesNotifications: Bool = true,
+        lookup: @escaping @Sendable (String) async -> LookupOutcome = { await OpenFoodFacts().lookUp($0) }
+    ) {
         self.location = databaseURL
         self.schedulesNotifications = schedulesNotifications
+        self.lookup = lookup
     }
 
     /// Application Support, not Documents.
@@ -153,18 +170,76 @@ final class PantryStore {
         scheduledCount = await ExpiryNotifications.pending().count
     }
 
-    /// Records one hand-entered item.
+    /// Records one item, typed in or scanned. True only if it landed.
     ///
     /// The raw text lands in `raw_capture` unedited and the normalised rows are
     /// derived from it, so a bad guess here is always recoverable — the thing
     /// the user actually typed is never overwritten (ADR 008).
-    func capture(_ request: CaptureRequest) {
+    ///
+    /// The answer matters to the scan flow, which moves on to the next item
+    /// only once this one is really in the ledger — a "Saved" that was not is
+    /// food the app silently forgot. `@discardableResult` keeps the manual
+    /// form, which only ever dismisses, from having to care.
+    ///
+    /// The write and the refresh are judged separately on purpose. If the
+    /// write succeeded and only the re-read failed, the item IS saved; saying
+    /// otherwise would invite saving it a second time.
+    @discardableResult
+    func capture(_ request: CaptureRequest) -> Bool {
+        guard let database else { return false }
         do {
-            guard let database else { return }
-            _ = try Capture(db: database).record(request)
+            try Capture(db: database).record(request)
+        } catch {
+            errorMessage = String(describing: error)
+            return false
+        }
+        do {
             try reload()
         } catch {
             errorMessage = String(describing: error)
+        }
+        return true
+    }
+
+    // MARK: - Barcodes
+
+    /// Works out what a barcode is: this phone's own records first, then the
+    /// network.
+    ///
+    /// The order is the point. A second jar of the same honey is recognised
+    /// from the local database, instantly and in a basement with no signal —
+    /// and a product the person already named in their own words is not
+    /// re-proposed under whatever a volunteer typed into Open Food Facts.
+    /// The network is asked only about a code this pantry has never seen.
+    ///
+    /// Normalising first means a misread is caught by its check digit before
+    /// it costs a request, and that `0016000275287` and `016000275287` — one
+    /// box of Cheerios, two spellings — are asked about once, as one key.
+    func lookUp(barcode: String, symbology: Barcode.Symbology) async -> BarcodeDraft {
+        guard let key = Barcode.normalize(barcode, symbology: symbology) else {
+            return .invalid(scanned: barcode)
+        }
+
+        if let database {
+            do {
+                if let known = try Capture(db: database).knownProduct(barcodeKey: key) {
+                    return .known(known, scanned: barcode, key: key)
+                }
+            } catch {
+                // A failed local read is reported but not fatal: the network
+                // can still say what the product is, and capture will find
+                // the existing product by its key anyway when it saves.
+                errorMessage = String(describing: error)
+            }
+        }
+
+        switch await lookup(key) {
+        case .found(let proposal, let payload):
+            return .found(proposal, payload: payload, scanned: barcode, key: key)
+        case .notFound(let payload):
+            return .notFound(payload: payload, scanned: barcode, key: key)
+        case .unreachable(let reason):
+            return .unreachable(reason: reason, scanned: barcode, key: key)
         }
     }
 
@@ -234,6 +309,52 @@ final class PantryStore {
             try reload()
         } catch {
             errorMessage = String(describing: error)
+        }
+    }
+}
+
+/// What a scanned or typed code turned out to be, ready for the review
+/// form to show.
+///
+/// The lookup answer is never applied directly (ADR 005): every case here
+/// is a starting point a person confirms. Each one carries the code as it
+/// was read — `scanned`, kept verbatim for the raw layer — and, once it
+/// has passed its check digit, the normalised `key` products are filed
+/// under.
+enum BarcodeDraft {
+    /// Seen before, on this phone. No network was asked.
+    case known(KnownProduct, scanned: String, key: String)
+    /// Open Food Facts has it. `payload` is the response, for the raw row.
+    case found(ProductProposal, payload: String, scanned: String, key: String)
+    /// Open Food Facts answered, and it has no such product.
+    case notFound(payload: String, scanned: String, key: String)
+    /// No answer at all — offline, timed out, a server having a bad day.
+    case unreachable(reason: String, scanned: String, key: String)
+    /// Failed its check digit, or was never a barcode. Nothing was asked.
+    case invalid(scanned: String)
+
+    /// The code exactly as the camera or the keyboard produced it.
+    var scanned: String {
+        switch self {
+        case .known(_, let scanned, _),
+             .found(_, _, let scanned, _),
+             .notFound(_, let scanned, _),
+             .unreachable(_, let scanned, _),
+             .invalid(let scanned):
+            return scanned
+        }
+    }
+
+    /// The normalised key, or nil for a code that never became one.
+    var key: String? {
+        switch self {
+        case .known(_, _, let key),
+             .found(_, _, _, let key),
+             .notFound(_, _, let key),
+             .unreachable(_, _, let key):
+            return key
+        case .invalid:
+            return nil
         }
     }
 }
