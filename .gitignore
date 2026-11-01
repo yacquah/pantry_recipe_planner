@@ -9,13 +9,30 @@ Thumbs.db
 
 # Environment
 .env
-.env.local
+.env.*
+.claude/settings.local.json
+
+# Signing material. Certificates, keys and provisioning profiles identify the
+# developer account and some of them grant access to it; none belong in git.
+*.mobileprovision
+*.provisionprofile
+*.p8
+*.p12
+*.cer
+*.pem
 
 # Build artifacts — the database is regenerated from schema/*.sql by
 # schema/build.sh and is never source. Delete it freely.
 *.db
 *.sqlite
 *.sqlite3
+# SQLite's side files. *.db does not match these, and a stray -wal can hold
+# rows the main file does not.
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite-wal
+*.sqlite-shm
 
 # Swift Package Manager output
 .build/
@@ -30,9 +47,19 @@ xcuserdata/
 *.xcscmblueprint
 *.xccheckout
 
+# Xcode signing team for this machine. Pantry/Signing.xcconfig includes it if
+# present; the team ID identifies the developer account, so it stays local.
+Signing.local.xcconfig
+
 # Xcode build output — regenerated, and large.
 DerivedData/
 build/
+# Exported builds embed the team ID and provisioning profile, and test result
+# bundles record the name and UDID of the device they ran on.
+*.ipa
+*.xcarchive
+*.xcresult
+*.dSYM
 
 # Spreadsheet lock files
 ~$*.xlsx

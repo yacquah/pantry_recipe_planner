@@ -1,0 +1,19 @@
+// Signing settings for every target in Pantry.xcodeproj.
+//
+// The development team is deliberately absent. It is read from
+// Signing.local.xcconfig beside this file, which is gitignored, so the team
+// ID — which identifies the Apple Developer account — never reaches the
+// repository.
+//
+// To build for a real device, create Pantry/Signing.local.xcconfig containing
+//
+//     DEVELOPMENT_TEAM = <your team ID>
+//
+// The simulator needs no team, so without that file everything except device
+// builds still works. `#include?` (with the question mark) is what makes the
+// file optional instead of a build error.
+//
+// Picking a team in Xcode's Signing & Capabilities tab writes it back into
+// project.pbxproj and defeats all of this — set it here instead.
+
+#include? "Signing.local.xcconfig"

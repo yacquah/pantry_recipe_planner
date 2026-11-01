@@ -31,6 +31,7 @@
 		42C7D5B9303818460033530D /* Pantry.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pantry.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		42C7D5C6303818470033530D /* PantryTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PantryTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		42C7D5D0303818470033530D /* PantryUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PantryUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		42C7D5F0303900000033530D /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -80,6 +81,7 @@
 		42C7D5B0303818460033530D = {
 			isa = PBXGroup;
 			children = (
+				42C7D5F0303900000033530D /* Signing.xcconfig */,
 				42C7D5BB303818460033530D /* Pantry */,
 				42C7D5C9303818470033530D /* PantryTests */,
 				42C7D5D3303818470033530D /* PantryUITests */,
@@ -280,6 +282,7 @@
 /* Begin XCBuildConfiguration section */
 		42C7D5D8303818470033530D /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 42C7D5F0303900000033530D /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
@@ -343,6 +346,7 @@
 		};
 		42C7D5D9303818470033530D /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 42C7D5F0303900000033530D /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
