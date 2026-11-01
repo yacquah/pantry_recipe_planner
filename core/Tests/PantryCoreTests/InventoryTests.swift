@@ -10,14 +10,15 @@ struct InventoryTests {
         let db: Database
         let productId: Int64
 
-        init(_ db: Database, baseUnit: String? = "g", shelfLifeClass: String = "ambient_stable") throws {
+        init(_ db: Database, baseUnit: String? = "g", shelfLifeClass: String? = "ambient_stable") throws {
             self.db = db
             try db.migrate()
             productId = try db.run("""
                 INSERT INTO product (canonical_name, base_unit, shelf_life_class)
                 VALUES ('Test rice', ?, ?)
                 """,
-                [baseUnit.map { SQLValue.text($0) } ?? .null, .text(shelfLifeClass)])
+                [baseUnit.map { SQLValue.text($0) } ?? .null,
+                 shelfLifeClass.map { SQLValue.text($0) } ?? .null])
         }
 
         /// `shelf_life_state` is a generated column, so 'sealed' is produced by
@@ -135,10 +136,15 @@ struct InventoryTests {
     }
 
     /// A known deadline outranks an unknown one, the same ordering FEFO uses.
+    ///
+    /// The class is left unknown on purpose. Since migration 005 every
+    /// database carries shelf life by class, so a sealed lot of a KNOWN class
+    /// is never undated — it gets acquisition date plus shelf life. The only
+    /// lot with no date at all is one where nothing can be worked out.
     @Test("soonest expiry first, undated last")
     func ordering() throws {
         try withTemporaryDatabase { db in
-            let f = try Fixture(db, shelfLifeClass: "stable_until_opened")
+            let f = try Fixture(db, shelfLifeClass: nil)
             let undated = try f.lot()
             let late    = try f.lot(expires: "2027-01-01")
             let soon    = try f.lot(expires: "2026-06-01")

@@ -8,17 +8,9 @@
 -- ---------------------------------------------------------------------------
 -- Reference data
 -- ---------------------------------------------------------------------------
--- days IS NULL means NOT APPLICABLE, not unknown (ADR 001).
-INSERT INTO shelf_life_by_class (shelf_life_class, state, days) VALUES
-  ('ambient_stable',      'sealed', NULL),
-  ('ambient_stable',      'opened', NULL),
-  ('ambient_stable',      'frozen', NULL),
-  ('stable_until_opened', 'sealed', 730),
-  ('stable_until_opened', 'opened',   7),
-  ('stable_until_opened', 'frozen', 180),
-  ('perishable',          'sealed',   3),
-  ('perishable',          'opened',   2),
-  ('perishable',          'frozen', 270);
+-- Shelf life by class used to be inserted here. It now arrives with migration
+-- 005, because every database needs it whether or not this file is ever
+-- imported. Inserting it again here would hit the table's primary key.
 
 -- ---------------------------------------------------------------------------
 -- Products

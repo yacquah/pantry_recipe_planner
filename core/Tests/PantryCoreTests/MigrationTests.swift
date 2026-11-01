@@ -86,3 +86,104 @@ struct MigrationTests {
         }
     }
 }
+
+/// Migration 005: shelf life by class is part of every database, not part of
+/// the starter pantry. These pin the bug it fixed — a user who never imports
+/// the starter data used to get no estimated expiry for anything undated.
+@Suite("Shelf life — reference data that ships with the schema")
+struct ShelfLifeReferenceTests {
+
+    /// Every row, keyed "class/state". A dictionary of optionals, because the
+    /// three ambient_stable rows are NULL and that NULL is a value: "expiry
+    /// does not apply", which is not the same fact as zero or as unknown.
+    private func shelfLife(_ db: Database) throws -> [String: Int64?] {
+        var table: [String: Int64?] = [:]
+        for row in try db.query("SELECT shelf_life_class, state, days FROM shelf_life_by_class") {
+            let key = "\(row.string("shelf_life_class") ?? "?")/\(row.string("state") ?? "?")"
+            // `.some(...)` because assigning a plain nil to a dictionary
+            // REMOVES the key. A NULL row has to be stored as present-and-nil.
+            table[key] = .some(row.int("days"))
+        }
+        return table
+    }
+
+    @Test("a freshly migrated database has all nine rows, with no import")
+    func presentAfterMigrating() throws {
+        try withTemporaryDatabase { db in
+            try db.migrate()
+            let table = try shelfLife(db)
+
+            #expect(table.count == 9, "three classes × three states")
+            #expect(table["perishable/sealed"] == .some(3))
+            #expect(table["perishable/opened"] == .some(2))
+            #expect(table["perishable/frozen"] == .some(270))
+            #expect(table["stable_until_opened/sealed"] == .some(730))
+            #expect(table["stable_until_opened/opened"] == .some(7))
+            #expect(table["stable_until_opened/frozen"] == .some(180))
+
+            // Present, and NULL. `.some(nil)` is "the row exists and says not
+            // applicable"; a missing key would read back as plain nil and fail.
+            for state in ["sealed", "opened", "frozen"] {
+                #expect(table["ambient_stable/\(state)"] == .some(nil),
+                        "ambient_stable/\(state) is NOT APPLICABLE, stored as NULL")
+            }
+        }
+    }
+
+    /// The starter file used to insert these rows itself. After 005 a second
+    /// insert would hit the primary key, so it must have stopped doing so.
+    @Test("the starter pantry still imports on top of a migrated database")
+    func starterStillLoads() throws {
+        try withTemporaryDatabase { db in
+            try db.migrate()
+            try StarterData.load(into: db)
+
+            #expect(try db.query("SELECT COUNT(*) AS n FROM product").first?.int("n") == 11)
+            #expect(try shelfLife(db).count == 9, "and the reference rows are not doubled")
+        }
+    }
+
+    /// The user the migration exists for: an empty pantry, never seeded, and a
+    /// tub of yoghurt with no date written down. Before 005 this came back
+    /// 'unknown' with no date, so it could never produce a reminder.
+    @Test("an undated perishable gets an estimated date without the starter import")
+    func derivedExpiryWithoutImport() throws {
+        try withTemporaryDatabase { db in
+            try db.migrate()
+            let captured = try Capture(db: db).record(CaptureRequest(
+                verbatim: "greek yoghurt",
+                name: "Greek yoghurt",
+                baseUnit: "g",
+                shelfLifeClass: "perishable",
+                quantity: 500
+            ))
+
+            let item = try #require(
+                try Expiry(db: db).all().first { $0.lotId == Int(captured.lotId) })
+            #expect(item.source == "derived_sealed",
+                    "estimated from the class, and labelled as an estimate (ADR 001)")
+            #expect(item.shelfLifeDays == 3)
+
+            // The expected date is worked out here in Swift rather than by
+            // asking SQLite, so the check does not just repeat the view's own
+            // arithmetic back to it. UTC throughout: these are calendar days,
+            // and a time zone would only add a way to be off by one.
+            let acquired = try #require(
+                try db.query("SELECT acquired_on FROM lot WHERE id = ?",
+                             [.int(captured.lotId)]).first?.string("acquired_on"))
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "UTC")
+            formatter.dateFormat = "yyyy-MM-dd"
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+            let start = try #require(formatter.date(from: acquired))
+            let expected = try #require(calendar.date(byAdding: .day, value: 3, to: start))
+            #expect(item.effectiveDate == formatter.string(from: expected))
+
+            // And it is the kind of item that interrupts somebody — the
+            // reminder an empty table used to make impossible.
+            #expect(item.shouldPush)
+        }
+    }
+}
