@@ -96,16 +96,25 @@ xcodebuild test -project Pantry/Pantry.xcodeproj -scheme Pantry \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 ```
 
+Device builds need a `Pantry/Signing.local.xcconfig` containing
+`DEVELOPMENT_TEAM = <your team ID>` — gitignored, and `Pantry/Signing.xcconfig`
+says why. The simulator needs nothing; it has no camera either, so a barcode is
+typed in there instead of scanned.
+
 On a fresh install the app is empty and offers to import the real eleven-item
 inventory it was designed against — including the awkward rows.
 
 ## Status
 
-The engine is complete and the app can both read and write: add an item, be
-reminded before it expires, see what is cookable, and record eating it — all
-offline, on the device.
+The engine is complete and the app can both read and write: add an item by
+barcode or by hand, be reminded before it expires, see what is cookable, and
+record eating it — all offline, on the device.
 
-Barcode capture is the one v1 feature still unbuilt.
+The one thing that reaches the network is a scan: its barcode is looked up on
+Open Food Facts and the answer shown on a review form before anything is saved,
+because a lookup only ever proposes. With no signal the item saves anyway and
+its lookup waits. Retrying those waiting lookups, and offering what they find
+as corrections, is the one piece of v1 still to build.
 
 ## Layout
 
@@ -123,6 +132,6 @@ Pantry/             The iOS app. SwiftUI over PantryCore as a local package
                     dependency — no logic of its own.
 ```
 
-The nine decision records in `docs/decisions/` are the best guide to why
+The ten decision records in `docs/decisions/` are the best guide to why
 anything is shaped the way it is. Each one carries the options that were
 rejected, so reversing a call stays cheap.

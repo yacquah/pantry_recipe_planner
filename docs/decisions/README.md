@@ -25,6 +25,7 @@ the **rejected options**: three months from now the useful question is never
 | 007 | [What a lot is, and when one splits](007-lot-granularity.md) | Accepted |
 | 008 | [v1 ships without a server; the backend is phase 2](008-no-server-in-v1.md) | Accepted |
 | 009 | [The schema changes by numbered migration, never by rebuild](009-schema-migrations.md) | Accepted |
+| 010 | [Barcode lookup: Open Food Facts proposes, the person decides](010-barcode-lookup.md) | Accepted |
 
 ## Candidates queued
 
@@ -34,5 +35,5 @@ the **rejected options**: three months from now the useful question is never
   SQLite? (phase 2, raised by ADR 008)
 - Cached `qty_on_hand`: reconcile job cadence, and what happens when the cache
   and the ledger disagree (ADR 003)
-- Cached `qty_on_hand`: reconcile job cadence, and what happens when the cache
-  and the ledger disagree (ADR 003)
+- Draining pending lookups: when to retry, how a late answer is offered as a
+  correction, and what becomes of one nobody accepts (ADRs 005, 010)

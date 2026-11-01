@@ -10,12 +10,18 @@ whoever is building the thing, not for someone browsing it.
 
 ## Where things stand
 
-Design is settled: the spec, nine decision records and the schema are done. The
+Design is settled: the spec, ten decision records and the schema are done. The
 engine is complete. The app is three tabs and can both read and write.
 
 **The loop is closed** — food can be added, be reminded about, be cooked, and
 come off the ledger, all from the phone. That was the line between "a well
 tested engine with a viewer" and something usable in a kitchen.
+
+**Food goes in by barcode as well as by hand** (ADR 010). A scan is normalised
+to one key, looked up on Open Food Facts, and shown on a review form; nothing
+from the lookup is stored as fact until it has been accepted there. A scan with
+no answer saves anyway as `pending`, and nothing retries it yet — that is the
+last v1 item.
 
 ### What the engine answers
 
@@ -29,6 +35,7 @@ tested engine with a viewer" and something usable in a kitchen.
 | Numbered device migrations, carried inside the library (ADR 009) | `pantry migrate` |
 | Which lots may interrupt you, when, and in what words (ADR 001, spec §5) | `pantry alerts` |
 | What is on hand, how much, how far through it you are | `pantry inventory` |
+| Barcode keys, label sizes, and what Open Food Facts proposes (ADR 010) | `pantry lookup BARCODE` |
 
 ### Three refusals the UI makes
 
@@ -47,11 +54,25 @@ All the same rule, and all easy to undo by accident later:
 
 ### v1
 
-- [ ] **Barcode capture.** Spec §2 makes v1 barcode-first. The schema is ready
-      (`product_barcode`, `raw_capture.barcode`, and a `lookup_status` that
-      resolves on reconnect); the scanner and the lookup are not written.
-      **Needs a real device** — the simulator has no camera, so `AVFoundation`
-      barcode scanning cannot be exercised there at all.
+- [x] **Barcode capture.** Spec §2's barcode-first entry, decided in ADR 010.
+      The core reads the code (`Barcode.normalize`), the label
+      (`PackageSize.parse`) and Open Food Facts (`OpenFoodFacts.lookUp`), and
+      capture links the key to the product in the same transaction. The Add
+      tab offers "Scan a barcode" beside "Enter by hand". Scanning opens a
+      full-screen camera (VisionKit's data scanner) after an in-app
+      explainer and then iOS's own permission prompt; refusing it leaves Open
+      Settings or typing the number. Every scan lands on a review form that
+      shows exactly what will be stored. A product seen before gets a quick
+      review — how many, and the date — with Edit details to expand it. Save
+      & scan next keeps the camera open, and a double-scan guard ignores the
+      item just saved until it leaves the frame or three seconds pass, then
+      asks whether to add another. Typing the number is also how the
+      simulator, which has no camera, exercises the flow.
+- [ ] **Resolving pending lookups.** A scan saved with no answer — offline,
+      timed out, a Wi-Fi login page — is `lookup_status = 'pending'`, and
+      `ix_raw_pending_lookup` is its queue, but nothing drains it. Retry on
+      reconnect, and offer what comes back as a proposed correction rather
+      than applying it (ADR 005). The remaining half of ADR 010.
 
 ### Wanted, not v1-blocking
 
@@ -68,6 +89,10 @@ All the same rule, and all easy to undo by accident later:
       starter seed. Nothing in the CLI or the app can record a weighing, so
       spec §4's "weigh the whole lot" step does not exist.
 - [ ] **Adding recipes in the app.** Four are seeded; there is no editor.
+- [ ] **A shelf-life hint from Open Food Facts.** A new product's Keeps field
+      starts at "Not sure yet". Open Food Facts' categories could suggest a
+      class — maybe. It would be a hint on the form, under the same
+      propose-never-write rule, and it means asking for one more field.
 
 ### Phase 2 (committed, not started)
 
@@ -84,9 +109,15 @@ prove.
 
 | Where | Framework | Covers | Command |
 |---|---|---|---|
-| `core/Tests/PantryCoreTests/` | Swift Testing | 48 tests, 10 suites — every rule | `swift test --package-path core` |
-| `Pantry/PantryTests/` | Swift Testing | 14 tests — the store: opening, migrating, and every write path | `xcodebuild test … -only-testing:PantryTests` |
-| `Pantry/PantryUITests/` | XCTest | 5 tests — tab wiring, the capture sheet, the swipe gestures | `xcodebuild test … -only-testing:PantryUITests` |
+| `core/Tests/PantryCoreTests/` | Swift Testing | 108 tests, 22 suites — every rule, including barcode keys, label sizes and the lookup | `swift test --package-path core` |
+| `Pantry/PantryTests/` | Swift Testing | The store: opening, migrating, and every write path | `xcodebuild test … -only-testing:PantryTests` |
+| `Pantry/PantryUITests/` | XCTest | Tab wiring, the capture sheet, the swipe gestures | `xcodebuild test … -only-testing:PantryUITests` |
+
+The app suites are left without counts while barcode capture adds to them.
+
+None of these touch the network. The Open Food Facts tests replay responses
+recorded byte for byte from the live server — Nutella, Cheerios, and a miss —
+through an injected transport. `pantry lookup` is the live check.
 
 Full app run:
 
@@ -113,12 +144,15 @@ Scroll until `isHittable` first. This cost an hour once already.
 ## Device and provisioning
 
 - App deployment target **iOS 26.5**. Test iPhone runs **26.5.2**.
-- Running on device today uses **free provisioning** — a personal team, and the
-  install **stops launching after 7 days** until rebuilt from Xcode.
-- The **$99/yr Apple Developer Program** was subscribed to on 2026-08-31 and was
-  *pending* at the time of writing. Once it clears: Xcode → Settings → Accounts,
-  then set Team on all three targets (`Pantry`, `PantryTests`, `PantryUITests`)
-  and provisioning lasts a year.
+- Device builds are signed by a **paid Apple Developer Program** team, set in
+  the gitignored `Pantry/Signing.local.xcconfig` as
+  `DEVELOPMENT_TEAM = <your team ID>`. `Pantry/Signing.xcconfig` includes it
+  and says why. **Do not pick the team in Signing & Capabilities** — Xcode
+  writes it straight back into `project.pbxproj`.
+- The development profile is valid for **about a year**, so the 7-day
+  relaunch limit of free provisioning no longer applies.
+- Barcode scanning needs the real device: the simulator has no camera, and
+  covers the same flow only through typing the number.
 - Local notifications need **no** paid membership. Only push (APNs) would.
 
 ---
@@ -132,15 +166,24 @@ Scroll until `isHittable` first. This cost an hour once already.
   under "Needs attention" rather than being quietly counted as zero.
 - **Phase 2's backend language is deliberately open** (ADR 008) and is the
   natural place for TypeScript practice.
+- **A repeat scan prefills from the product's latest lot, not that barcode's.**
+  `Capture.knownProduct` takes packaging from the most recently acquired lot
+  of the product the key points at. A product can collect several barcodes —
+  the same honey in two bottle sizes — so scanning the small bottle after
+  buying the large one proposes the large one's size. It can be corrected on
+  the form, but it is a guess presented as a default — exactly what
+  `PackageSize.parse` refuses to do. Fixing it means knowing which barcode a
+  lot arrived under: `raw_capture` keeps the code as scanned, so it is
+  recoverable, but nothing joins on it yet.
 
 ---
 
 ## Build log
 
-Four phases: two weeks of design before any application code, then the engine,
-then the client, then the tooling and UI. Each entry says what it settled,
-because the point of the sequence is that nothing was coded until the ambiguity
-was gone.
+Five phases: two weeks of design before any application code, then the
+engine, then the client, then the tooling and UI, then barcode capture. Each
+entry says what it settled, because the point of the sequence is that nothing
+was coded until the ambiguity was gone.
 
 **Design — 10–16 August**
 
@@ -180,6 +223,17 @@ was gone.
 | Three tabs, and writing from the phone | An inventory API the engine never had, `CANNOT TELL` given a design of its own, and the store made testable — its database path was hard-wired to the real pantry |
 | Food can leave the ledger from the phone | The loop closed. Until this, capture was the only write path, so quantities only ever rose and "running low" was unreachable by construction |
 | First run on a real iPhone | Free provisioning, 7-day install |
+
+**Barcode capture — 31 October**
+
+| Milestone | What it settled |
+|---|---|
+| Signing team kept out of the repository | Device builds under the paid team, set in a gitignored local file; the 7-day install is gone |
+| Shelf life by class moved into migration 005 | An empty kitchen gets estimated expiry and reminders; the rows used to arrive only with the optional starter pantry |
+| Barcode keys, label sizes, the Open Food Facts client | One key for every spelling of a code; "18 oz (510 g)" is 510 g; not found and unreachable kept apart, because they mean opposite things |
+| A capture carries its barcode | A barcode outranks a typed name for identity; the raw payload names the device that sent it, where every capture used to say `cli`; checks 48 → 108 |
+| `pantry lookup` | The newest rule is inspectable from the CLI like every other one |
+| Scanning on the phone | Camera, review form, quick review for repeats, a double-scan guard; an offline scan saves as `pending` (ADR 010) |
 
 ---
 
