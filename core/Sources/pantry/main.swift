@@ -12,6 +12,8 @@ USAGE
   pantry list    [--days N] [--all] [--db PATH]
   pantry cook    [--why] [--db PATH]
   pantry capture "verbatim text" --name NAME [options]
+  pantry lookup  BARCODE [--db PATH]   what a scan would find — here, then on
+                                       Open Food Facts. Captures nothing.
 
 FOOD LEAVING THE LEDGER
   pantry cook "Recipe name" [--dry-run] [--force]
@@ -37,6 +39,7 @@ EXAMPLES
   pantry list --days 30
   pantry capture "half a bag of red lentils" --name "Red lentils" \\
       --unit g --qty 250 --class ambient_stable --precision estimated
+  pantry lookup 016000275287
 """
 
 func fail(_ message: String) -> Never {
@@ -338,6 +341,76 @@ do {
         print("  event    \(result.eventId)")
         if flags["qty"] == nil {
             print("  note     no quantity recorded — stored as NULL, not zero")
+        }
+
+    // What the phone works out between reading a barcode and showing its
+    // review form, with nothing written at the end: the key the code is filed
+    // under, what this database already knows about it, and what Open Food
+    // Facts proposes. A surprising proposal on the phone can be
+    // reproduced here, and a label PackageSize refuses can be seen verbatim.
+    case "lookup":
+        guard !positional.isEmpty else {
+            fail("usage: pantry lookup BARCODE [--db PATH]")
+        }
+        // Joined, so a code typed in its printed groups — 0 16000 27528 7 —
+        // reads the same whether or not it was quoted.
+        let scanned = positional.joined(separator: " ")
+        guard let key = Barcode.normalize(scanned) else {
+            fail("'\(scanned)' is not a barcode: the length or the check digit is wrong "
+                + "(a barcode is 8, 12, 13 or 14 digits, the last one a check on the rest)")
+        }
+
+        func line(_ label: String, _ value: String) { print("  \(label.padded(9))\(value)") }
+        func amount(_ value: Double, _ unit: String?) -> String {
+            String(format: "%g", value) + (unit.map { " \($0)" } ?? "")
+        }
+
+        print("scanned   \"\(scanned)\"")
+        line("key", key)
+
+        // Local first, as on the phone: this part answers with no signal.
+        if let known = try Capture(db: db).knownProduct(barcodeKey: key) {
+            line("local", "product \(known.id), \(known.name)"
+                + (known.brand.map { " (\($0))" } ?? ""))
+            let packaging: String
+            switch (known.lastUnitsPerContainer, known.lastSizePerUnit) {
+            case (let units?, let size?): packaging = "\(units) × " + amount(size, known.baseUnit)
+            case (nil, let size?):        packaging = amount(size, known.baseUnit) + " each"
+            case (let units?, nil):       packaging = "\(units) to a container, size unknown"
+            case (nil, nil):              packaging = "not recorded"
+            }
+            line("", "unit \(known.baseUnit ?? "unknown"), "
+                + "class \(known.shelfLifeClass ?? "unknown"), last lot \(packaging)")
+        } else {
+            line("local", "not seen before in \(databasePath)")
+        }
+
+        // Each outcome is named alongside the lookup_status a capture made
+        // now would record, because that mapping is the part that matters:
+        // not found is an answer, unreachable is not.
+        switch await OpenFoodFacts().lookUp(key) {
+        case .found(let proposal, _):
+            line("remote", "found on Open Food Facts — a capture would be resolved")
+            line("name", proposal.name ?? "unknown")
+            line("brand", proposal.brand ?? "unknown")
+            if let size = proposal.size {
+                line("total", amount(size.total, size.baseUnit))
+                line("shape", "\(size.unitsPerContainer) × " + amount(size.sizePerUnit, size.baseUnit))
+                line("unit", size.baseUnit)
+            } else {
+                line("size", proposal.printedQuantity == nil
+                    ? "unknown — Open Food Facts records no usable quantity"
+                    : "unknown — the printed quantity cannot be read with confidence")
+            }
+            // Quoted, because it is verbatim: the label's own words, spaces
+            // and all, which is what a refused size is refused from.
+            line("printed", proposal.printedQuantity.map { "\"\($0)\"" } ?? "none")
+
+        case .notFound:
+            line("remote", "not on Open Food Facts — a capture would be unresolvable")
+
+        case .unreachable(let reason):
+            line("remote", "Open Food Facts unreachable (\(reason)) — a capture would stay pending")
         }
 
     default:
