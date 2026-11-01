@@ -18,6 +18,38 @@ public struct CaptureRequest: Sendable {
     public var containerType: String?
     public var deviceId: String
 
+    // --- Barcode capture. All nil for an item typed in by hand. ---
+
+    /// The code exactly as the camera read it, or as somebody typed it in.
+    /// It is part of what was captured, like `verbatim`, so it lands in the
+    /// raw layer untouched and can never be edited afterwards.
+    public var scannedBarcode: String?
+
+    /// The same code normalised into the form products are looked up by.
+    ///
+    /// The caller normalises; capture only stores the result. That keeps the
+    /// write path ignorant of check digits and symbologies — it needs to know
+    /// that two scans name the same product, not how that was worked out.
+    public var barcodeKey: String?
+
+    public var lookupStatus: String?     // resolved | unresolvable | pending
+
+    /// The lookup service's response, as the JSON text it arrived as.
+    ///
+    /// Untrusted, so capture stores it in the raw layer's payload and reads
+    /// nothing back out of it. Canonical rows are built only from the fields
+    /// above, which is where a caller puts what the user actually accepted —
+    /// ADR 005: a lookup proposes, it never writes.
+    public var lookupPayload: String?
+
+    /// Packaging shape for the lot: 5 packs to a bag, 85 g to a pack. These
+    /// are not a quantity. How much is on hand is only ever the ledger
+    /// (ADR 003), which is why they are stored on the lot and not summed.
+    public var unitsPerContainer: Int?
+    public var sizePerUnit: Double?
+
+    /// Every new parameter defaults to nil and sits after the old ones, so
+    /// every call written before barcodes existed compiles unchanged.
     public init(
         verbatim: String,
         name: String,
@@ -30,7 +62,13 @@ public struct CaptureRequest: Sendable {
         expiryKind: String? = nil,
         expiryPrecision: String? = nil,
         containerType: String? = nil,
-        deviceId: String = "cli"
+        deviceId: String = "cli",
+        scannedBarcode: String? = nil,
+        barcodeKey: String? = nil,
+        lookupStatus: String? = nil,
+        lookupPayload: String? = nil,
+        unitsPerContainer: Int? = nil,
+        sizePerUnit: Double? = nil
     ) {
         self.verbatim = verbatim
         self.name = name
@@ -44,6 +82,12 @@ public struct CaptureRequest: Sendable {
         self.expiryPrecision = expiryPrecision
         self.containerType = containerType
         self.deviceId = deviceId
+        self.scannedBarcode = scannedBarcode
+        self.barcodeKey = barcodeKey
+        self.lookupStatus = lookupStatus
+        self.lookupPayload = lookupPayload
+        self.unitsPerContainer = unitsPerContainer
+        self.sizePerUnit = sizePerUnit
     }
 }
 
@@ -55,15 +99,59 @@ public struct CaptureResult: Sendable {
     public let reusedProduct: Bool
 }
 
+/// What the database already knows about a barcode, for filling in the
+/// capture form before the user has typed anything.
+///
+/// Everything here is a suggestion for the form, not a decision. Capture
+/// records whatever the request finally carries, never this.
+public struct KnownProduct: Sendable {
+    public let id: Int64
+    public let name: String
+    public let brand: String?
+    public let baseUnit: String?
+    public let shelfLifeClass: String?
+    /// From the most recently acquired lot of this product, and nil when that
+    /// lot did not record its packaging — never a guess from somewhere else.
+    public let lastSizePerUnit: Double?
+    public let lastUnitsPerContainer: Int?
+
+    /// Public for the same reason as ExpiryItem's: a memberwise initialiser is
+    /// internal however public the properties are, and the app's tests need to
+    /// build one without a database behind it.
+    public init(
+        id: Int64, name: String, brand: String?, baseUnit: String?,
+        shelfLifeClass: String?, lastSizePerUnit: Double?, lastUnitsPerContainer: Int?
+    ) {
+        self.id = id
+        self.name = name
+        self.brand = brand
+        self.baseUnit = baseUnit
+        self.shelfLifeClass = shelfLifeClass
+        self.lastSizePerUnit = lastSizePerUnit
+        self.lastUnitsPerContainer = lastUnitsPerContainer
+    }
+}
+
 /// The write path: untrusted input in, canonical rows out.
 public struct Capture {
     private let db: Database
 
     public init(db: Database) { self.db = db }
 
-    public enum Invalid: Error, CustomStringConvertible {
+    /// The lookup outcomes a caller may report. 'not_applicable' is missing on
+    /// purpose: it is what capture records when there is no barcode at all,
+    /// and is not something a caller holding a barcode can honestly claim.
+    static let lookupStatuses: Set<String> = ["resolved", "unresolvable", "pending"]
+
+    /// Equatable so a check can say WHICH refusal it expected, not merely
+    /// that something threw — a test that passes on the wrong error is
+    /// checking nothing. Swift writes the == itself, associated value included.
+    public enum Invalid: Error, Equatable, CustomStringConvertible {
         case quantityWithoutUnit
         case expiryWithoutKind
+        case lookupWithoutBarcode
+        case unknownLookupStatus(String)
+        case lookupPayloadNotJSON
 
         public var description: String {
             switch self {
@@ -72,6 +160,16 @@ public struct Capture {
             case .expiryWithoutKind:
                 return "a date needs its kind (use_by / best_before / sell_by): " +
                        "a safety date and a quality date imply opposite behaviour"
+            case .lookupWithoutBarcode:
+                return "a barcode key, lookup status or lookup payload needs the " +
+                       "scanned barcode it came from — the raw record has to keep " +
+                       "the code that was actually read"
+            case .unknownLookupStatus(let status):
+                return "'\(status)' is not a lookup status: expected resolved, " +
+                       "unresolvable or pending"
+            case .lookupPayloadNotJSON:
+                return "the lookup payload is not valid JSON — pass the response " +
+                       "exactly as it arrived, or leave it out"
             }
         }
     }
@@ -90,35 +188,109 @@ public struct Capture {
         if request.expiresOn != nil && request.expiryKind == nil {
             throw Invalid.expiryWithoutKind
         }
+        // Anything about a lookup needs the code that was looked up. The
+        // schema already refuses a lookup status other than 'not_applicable'
+        // on a row with no barcode; checking here as well turns a constraint
+        // failure into a sentence somebody can act on. A key or a payload on
+        // its own would be worse than refused — it would be silently stored,
+        // linking a barcode to a product with no record of anyone scanning it.
+        if request.scannedBarcode == nil
+            && (request.lookupStatus != nil || request.barcodeKey != nil
+                || request.lookupPayload != nil) {
+            throw Invalid.lookupWithoutBarcode
+        }
+        if let status = request.lookupStatus, !Self.lookupStatuses.contains(status) {
+            throw Invalid.unknownLookupStatus(status)
+        }
+        // Asked of SQLite rather than Foundation, so the parser that approves
+        // the text is the same one that will read it inside the insert.
+        if let payload = request.lookupPayload {
+            let valid = try db.query("SELECT json_valid(?) AS ok", [.text(payload)])
+                .first?.int("ok") == 1
+            if !valid { throw Invalid.lookupPayloadNotJSON }
+        }
 
         let now = Timestamp.instant()
         let today = Timestamp.day()
         let rawId = UUIDv7.generate()
         let eventId = UUIDv7.generate()
 
+        // What the raw row says about the lookup. A barcode with no status
+        // given is 'pending', not 'resolved' or 'unresolvable': nobody has
+        // looked it up yet, and the honest record of that is the work queue
+        // the partial index ix_raw_pending_lookup exists to serve.
+        let hasBarcode = request.scannedBarcode != nil
+        let lookupStatus = request.lookupStatus ?? (hasBarcode ? "pending" : "not_applicable")
+        let lookedUp = lookupStatus == "resolved" || lookupStatus == "unresolvable"
+
         return try db.transaction {
-            // 1. The untrusted row. Everything the user typed, unmodified.
-            //    A BEFORE UPDATE trigger in the schema will refuse any later
-            //    attempt to change these fields.
+            // 1. The untrusted row. Everything the user typed or scanned,
+            //    unmodified. A BEFORE UPDATE trigger in the schema will refuse
+            //    any later attempt to change these fields.
+            //
+            //    `payload` used to be hard-coded to {"entered_via":"cli"},
+            //    which mislabelled every capture made on the phone. It now
+            //    names the device that sent it, plus the lookup response.
+            //    json() rather than a plain bound string, so the response is
+            //    stored AS JSON — $.lookup.status is then a path a query can
+            //    follow, instead of characters inside a quoted string.
+            //    json(NULL) is NULL, which json_object writes as null.
             try db.run("""
                 INSERT INTO raw_capture
-                    (id, captured_at, device_id, source, verbatim, payload, lookup_status)
-                VALUES (?, ?, ?, 'manual', ?, json_object('entered_via','cli'), 'not_applicable')
+                    (id, captured_at, device_id, source, barcode, verbatim, payload,
+                     lookup_status, lookup_at)
+                VALUES (?, ?, ?, ?, ?, ?,
+                        json_object('entered_via', ?, 'lookup', json(?)),
+                        ?, ?)
                 """,
-                [.text(rawId), .text(now), .text(request.deviceId), .text(request.verbatim)]
+                [
+                    .text(rawId),
+                    .text(now),
+                    .text(request.deviceId),
+                    .text(hasBarcode ? "barcode" : "manual"),
+                    request.scannedBarcode.map { SQLValue.text($0) } ?? .null,
+                    .text(request.verbatim),
+                    .text(request.deviceId),
+                    request.lookupPayload.map { SQLValue.text($0) } ?? .null,
+                    .text(lookupStatus),
+                    // Only an attempt that came back with an answer has a
+                    // time. A pending scan has not been looked up at all.
+                    lookedUp ? .text(now) : .null,
+                ]
             )
 
             // 2. Normalisation — find the product, or create it.
-            let existing = try db.query("""
-                SELECT id FROM product
-                 WHERE canonical_name = ? AND COALESCE(brand,'') = COALESCE(?,'')
-                """,
-                [.text(request.name), request.brand.map { SQLValue.text($0) } ?? .null]
-            )
+            //
+            //    A barcode outranks a typed name. The code identifies one
+            //    product exactly; a name is whatever somebody typed in a
+            //    kitchen, and "Clover honey" today is "honey" next month. So
+            //    a rescan reuses the product its barcode already points at,
+            //    whatever name came with it. Nothing typed is lost by this:
+            //    the new wording is kept in raw_capture.verbatim, and the
+            //    product's name is left as it was rather than overwritten.
+            //
+            //    Only if the barcode is unknown does the old rule apply —
+            //    same name and brand means the same product — and only if
+            //    that fails too is a new product created.
+            var foundId: Int64?
+            if let key = request.barcodeKey {
+                foundId = try db.query(
+                    "SELECT product_id FROM product_barcode WHERE barcode = ?",
+                    [.text(key)]
+                ).first?.int("product_id")
+            }
+            if foundId == nil {
+                foundId = try db.query("""
+                    SELECT id FROM product
+                     WHERE canonical_name = ? AND COALESCE(brand,'') = COALESCE(?,'')
+                    """,
+                    [.text(request.name), request.brand.map { SQLValue.text($0) } ?? .null]
+                ).first?.int("id")
+            }
 
             let productId: Int64
             let reused: Bool
-            if let found = existing.first?.int("id") {
+            if let found = foundId {
                 productId = found
                 reused = true
             } else {
@@ -141,14 +313,27 @@ public struct Capture {
                 reused = false
             }
 
+            // Teach the database the barcode, so the next scan is found by it.
+            // OR IGNORE covers the one case where the row already exists:
+            // the key is what found this product just above, so it already
+            // points here. A product may collect several barcodes — the same
+            // honey in two bottle sizes — but a barcode names one product.
+            if let key = request.barcodeKey {
+                try db.run(
+                    "INSERT OR IGNORE INTO product_barcode (barcode, product_id) VALUES (?, ?)",
+                    [.text(key), .int(productId)]
+                )
+            }
+
             // 3. The lot. Note what is absent: no quantity column. Quantity is
             //    the sum of the ledger (ADR 003), so it cannot be written here
-            //    even by accident.
+            //    even by accident. Packaging shape is not quantity, so it is.
             let lotId = try db.run("""
                 INSERT INTO lot
                     (product_id, acquired_on, expires_on, expiry_kind,
-                     expires_on_precision, is_opened, is_frozen, container_type, needs_review)
-                VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)
+                     expires_on_precision, is_opened, is_frozen, container_type,
+                     units_per_container, size_per_unit, needs_review)
+                VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
                 """,
                 [
                     .int(productId),
@@ -159,6 +344,8 @@ public struct Capture {
                         ? .null
                         : .text(request.expiryPrecision ?? "day"),
                     request.containerType.map { SQLValue.text($0) } ?? .null,
+                    request.unitsPerContainer.map { SQLValue.int(Int64($0)) } ?? .null,
+                    request.sizePerUnit.map { SQLValue.double($0) } ?? .null,
                     .int(request.quantity == nil ? 1 : 0),
                 ]
             )
@@ -204,5 +391,51 @@ public struct Capture {
                 reusedProduct: reused
             )
         }
+    }
+}
+
+extension Capture {
+
+    /// The product a barcode has been seen on before, or nil if it never has.
+    ///
+    /// Purely local, so it answers in a basement with no signal (ADR 005): a
+    /// second jar of the same honey should not need the network to be
+    /// recognised. The packaging comes from the most recently acquired lot —
+    /// ties on the date broken by insertion order — because the last bag you
+    /// bought is the best guess at the one in your hand. Both lot columns
+    /// come from that one lot, so a size is never paired with a count from a
+    /// different purchase.
+    public func knownProduct(barcodeKey: String) throws -> KnownProduct? {
+        // LEFT JOIN, so a product with no lots at all still comes back, with
+        // its packaging unknown rather than the product missing.
+        let row = try db.query("""
+            SELECT p.id, p.canonical_name, p.brand, p.base_unit, p.shelf_life_class,
+                   l.size_per_unit, l.units_per_container
+              FROM product_barcode b
+              JOIN product p ON p.id = b.product_id
+              LEFT JOIN lot l ON l.id = (
+                    SELECT id FROM lot
+                     WHERE product_id = p.id
+                     ORDER BY acquired_on DESC, id DESC
+                     LIMIT 1)
+             WHERE b.barcode = ?
+            """,
+            [.text(barcodeKey)]
+        ).first
+
+        guard let row, let id = row.int("id"), let name = row.string("canonical_name") else {
+            return nil
+        }
+        return KnownProduct(
+            id: id,
+            name: name,
+            brand: row.string("brand"),
+            baseUnit: row.string("base_unit"),
+            shelfLifeClass: row.string("shelf_life_class"),
+            // size_per_unit has NUMERIC affinity, so SQLite hands a whole
+            // number like 340 back as an integer. double() accepts both.
+            lastSizePerUnit: row.double("size_per_unit"),
+            lastUnitsPerContainer: row.int("units_per_container").map { Int($0) }
+        )
     }
 }
