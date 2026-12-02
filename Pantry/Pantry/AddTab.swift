@@ -4,11 +4,14 @@ import PantryCore
 /// Putting something in.
 ///
 /// The mockup opens on a barcode viewfinder, and spec §2 does make v1
-/// barcode-first. This still opens on a list rather than a live camera: a
-/// viewfinder that starts the moment the tab is touched would ask for camera
-/// access before the app has said what it wants it for (see `ScanFlow`), and
-/// it would make typing something in by hand — loose vegetables, the
-/// notebook — the awkward path instead of an equal one.
+/// barcode-first. This still opens on two choices rather than a live camera:
+/// a viewfinder that starts the moment the tab is touched would ask for
+/// camera access before the app has said what it wants it for (see
+/// `ScanFlow`), and it would make typing something in by hand — loose
+/// vegetables, the notebook — the awkward path instead of an equal one.
+///
+/// Scanning comes first and is tinted, because it is the common case; typing
+/// is the same size beside it, because it is never second-class.
 struct AddTab: View {
     let store: PantryStore
 
@@ -17,45 +20,23 @@ struct AddTab: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Button {
-                        showingCapture = true
-                    } label: {
-                        Label("Enter by hand", systemImage: "square.and.pencil")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    actions
+
+                    if store.isEmpty {
+                        starter
                     }
 
-                    Button {
-                        scanning = true
-                    } label: {
-                        Label("Scan a barcode", systemImage: "barcode.viewfinder")
-                    }
-                    .accessibilityIdentifier("scan-barcode")
-                }
-
-                if store.isEmpty {
-                    Section {
-                        Button("Import starter inventory") {
-                            store.importStarterInventory()
-                        }
-                    } footer: {
-                        Text("The eleven hand-collected items the whole schema "
-                             + "was designed against.")
+                    if !recentlyAdded.isEmpty {
+                        recent
                     }
                 }
-
-                if !store.stock.isEmpty {
-                    Section("Recently added") {
-                        ForEach(store.stock.prefix(5)) { item in
-                            LabeledContent {
-                                QuantityText(item: item).font(.subheadline)
-                            } label: {
-                                Text(item.name)
-                            }
-                        }
-                    }
-                }
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 24)
             }
+            .background(Theme.screenBackground)
             .navigationTitle("Add")
             .sheet(isPresented: $showingCapture) {
                 CaptureSheet(store: store)
@@ -67,6 +48,182 @@ struct AddTab: View {
                 ScanFlow(store: store)
             }
         }
+    }
+
+    // MARK: The two ways in
+
+    /// In one `GlassEffectContainer`, so the two panes are drawn as one
+    /// sheet of glass that knows about both — the same reason `FilterChips`
+    /// groups its chips.
+    private var actions: some View {
+        GlassEffectContainer(spacing: 12) {
+            VStack(spacing: 12) {
+                ActionCard(
+                    title: "Scan a barcode",
+                    detail: "Check what it finds, save, and go straight on to the next box.",
+                    symbol: "barcode.viewfinder",
+                    prominent: true
+                ) {
+                    scanning = true
+                }
+                .accessibilityIdentifier("scan-barcode")
+
+                ActionCard(
+                    title: "Enter by hand",
+                    detail: "Loose food, the notebook, anything without a barcode.",
+                    symbol: "square.and.pencil",
+                    prominent: false
+                ) {
+                    showingCapture = true
+                }
+            }
+        }
+    }
+
+    // MARK: An empty pantry
+
+    private var starter: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Nothing in here yet")
+                .font(.headline)
+            Text("The eleven hand-collected items the whole schema was "
+                 + "designed against can go in with one tap.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Import starter inventory") {
+                store.importStarterInventory()
+            }
+            .buttonStyle(.glass)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardBackground()
+    }
+
+    // MARK: Recently added
+
+    /// The newest lots, newest first.
+    ///
+    /// By lot id, because ids are handed out in the order lots are written —
+    /// so the highest is the last thing saved. `store.stock` itself comes in
+    /// expiry order, which is the pantry's question ("what goes first?"),
+    /// not this screen's ("did that land?").
+    private var recentlyAdded: [InventoryItem] {
+        Array(store.stock.sorted { $0.lotId > $1.lotId }.prefix(5))
+    }
+
+    /// A receipt, not a list to work from: the rows are not links. Correcting
+    /// something is done from its page in the pantry.
+    private var recent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Recently added")
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+                .padding(.leading, 4)
+
+            VStack(spacing: 0) {
+                ForEach(Array(recentlyAdded.enumerated()), id: \.element.id) { index, item in
+                    if index > 0 {
+                        Divider().padding(.leading, 66)
+                    }
+                    RecentRow(item: item)
+                }
+            }
+            .cardBackground()
+            // A container for the rows, so a UI test can ask whether
+            // something landed *here*, not merely somewhere on screen.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("recently-added")
+        }
+    }
+}
+
+/// One of the two big buttons at the top of the Add tab.
+private struct ActionCard: View {
+    let title: String
+    let detail: String
+    let symbol: String
+    /// Tinted with the accent and given a solid tile: the one to reach for.
+    let prominent: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 16) {
+                tile
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.title3.weight(.semibold))
+                        .fontDesign(.rounded)
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .foregroundStyle(.primary)
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect(cornerRadius: Theme.Radius.tile))
+        }
+        .buttonStyle(.plain)
+        .glassEffect(prominent ? .regular.tint(.accentColor.opacity(0.16)).interactive()
+                               : .regular.interactive(),
+                     in: .rect(cornerRadius: Theme.Radius.tile, style: .continuous))
+        // The title alone is the button's name — "Enter by hand" is what the
+        // UI tests tap and what Voice Control users say. The sentence under
+        // it is a hint, read after a pause, rather than part of the name.
+        .accessibilityLabel(title)
+        .accessibilityHint(detail)
+    }
+
+    @ViewBuilder
+    private var tile: some View {
+        if prominent {
+            // The SummaryCard's tile: white on a gradient of the accent.
+            Image(systemName: symbol)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 56, height: 56)
+                .background(Color.accentColor.gradient,
+                            in: .rect(cornerRadius: Theme.Radius.icon(56), style: .continuous))
+                .accessibilityHidden(true)
+        } else {
+            IconTile(symbol: symbol, tint: .accentColor, size: 56)
+        }
+    }
+}
+
+/// A recently added lot: its icon, its name, where it went, and how much.
+private struct RecentRow: View {
+    let item: InventoryItem
+
+    var body: some View {
+        HStack(spacing: 12) {
+            IconTile(ItemIcon(item))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.name)
+                    .lineLimit(1)
+                if let place = item.location {
+                    Label(place.label, systemImage: place.symbol)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            QuantityText(item: item)
+                .font(.subheadline)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        // One line to VoiceOver: "Milk, Fridge, 1000 ml".
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -108,9 +265,12 @@ struct CaptureSheet: View {
     @State private var baseUnit = "g"
     @State private var shelfLifeClass = "ambient_stable"
     @State private var precision = "estimated"
+    /// Where it is going. Follows Keeps until the person taps a place.
+    @State private var storedIn = StoredInChoice()
     @State private var hasDate = false
     @State private var expiresOn = Date()
     @State private var expiryKind = "best_before"
+    @State private var saveError: String?
 
     /// Entering by hand.
     init(store: PantryStore) {
@@ -169,6 +329,7 @@ struct CaptureSheet: View {
                     Text("Only the name is required. Anything you don't know "
                          + "can be filled in later — capture is never blocked.")
                 }
+                .listRowInsets(CaptureFormStyle.rowInsets)
 
                 Section("How much") {
                     HStack {
@@ -184,34 +345,75 @@ struct CaptureSheet: View {
                         ForEach(Self.precisions, id: \.0) { Text($0.1).tag($0.0) }
                     }
                 }
+                .listRowInsets(CaptureFormStyle.rowInsets)
 
                 Section {
                     Picker("Keeps", selection: $shelfLifeClass) {
                         ForEach(Self.classes, id: \.0) { Text($0.1).tag($0.0) }
                     }
+                    .accessibilityIdentifier("capture-keeps")
+
+                    StoredInRow(
+                        selection: storedIn.location(for: shelfLifeClass),
+                        recommended: StoredInChoice.recommendation(for: shelfLifeClass).location,
+                        choose: { storedIn.choose($0) }
+                    )
                 } footer: {
-                    Text("This decides whether a missing date is a gap worth "
-                         + "chasing or simply not applicable.")
+                    StoredInFooter(
+                        text: StoredInChoice.explanation(for: shelfLifeClass),
+                        isFallback: StoredInChoice.recommendation(for: shelfLifeClass).isFallback
+                    )
                 }
+                .listRowInsets(CaptureFormStyle.rowInsets)
 
                 LabelDateSection(hasDate: $hasDate, expiresOn: $expiresOn,
                                  expiryKind: $expiryKind)
             }
+            .modifier(CaptureFormStyle())
             .navigationTitle("Enter by hand")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        store.capture(request)
-                        dismiss()
-                    }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            // At the bottom, as on the scan form, where a thumb already is —
+            // and above the keyboard while the name is being typed.
+            .safeAreaBar(edge: .bottom) {
+                Button {
+                    save()
+                } label: {
+                    Text("Save")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 36)
                 }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 2)
+            }
+            .alert("Couldn't save", isPresented: showingError, presenting: saveError) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { message in
+                Text(message)
             }
         }
+    }
+
+    /// Closes only once the item is really in the ledger. On failure the
+    /// form stays as it is, so nothing typed is lost to a retry — the same
+    /// promise the scan form makes.
+    private func save() {
+        guard store.capture(request) else {
+            saveError = store.errorMessage ?? "The pantry's database isn't open."
+            return
+        }
+        dismiss()
+    }
+
+    private var showingError: Binding<Bool> {
+        Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })
     }
 
     private var request: CaptureRequest {
@@ -235,7 +437,9 @@ struct CaptureSheet: View {
             expiresOn: hasDate ? Self.iso.string(from: expiresOn) : nil,
             expiryKind: hasDate ? expiryKind : nil,
             expiryPrecision: hasDate ? "day" : nil,
-            deviceId: "ios"
+            deviceId: "ios",
+            // The place the chips showed, chosen or suggested (ADR 012).
+            storedIn: storedIn.location(for: shelfLifeClass).rawValue
         )
     }
 
@@ -251,30 +455,165 @@ struct CaptureSheet: View {
 
 /// The date printed on the label, if there is one. The same three questions
 /// whether the item was typed in or scanned, so they are written once.
+///
+/// The kind and the date share a row — "Use by · 9 Dec 2026" reads the way
+/// the label does. The kinds are short there, so what each one means moves
+/// to the footer, shown while there is a kind to choose.
 struct LabelDateSection: View {
     @Binding var hasDate: Bool
     @Binding var expiresOn: Date
     @Binding var expiryKind: String
 
     private let kinds = [
-        ("use_by", "Use by (safety)"),
-        ("best_before", "Best before (quality)"),
-        ("sell_by", "Sell by (the shop's)"),
+        ("use_by", "Use by"),
+        ("best_before", "Best before"),
+        ("sell_by", "Sell by"),
     ]
 
     var body: some View {
         Section {
-            Toggle("Has a date on the label", isOn: $hasDate)
+            Toggle("Has a date on the label", isOn: $hasDate.animation())
             if hasDate {
-                DatePicker("Date", selection: $expiresOn, displayedComponents: .date)
-                Picker("Kind of date", selection: $expiryKind) {
-                    ForEach(kinds, id: \.0) { Text($0.1).tag($0.0) }
+                HStack {
+                    // Hidden labels still name the controls to VoiceOver:
+                    // "Kind of date, Use by" and "Date, 9 December".
+                    Picker("Kind of date", selection: $expiryKind) {
+                        ForEach(kinds, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .fixedSize()
+                    Spacer()
+                    DatePicker("Date", selection: $expiresOn, displayedComponents: .date)
+                        .labelsHidden()
                 }
             }
         } footer: {
-            Text("Which kind matters: a use-by is about safety, a "
-                 + "best-before only about quality.")
+            if hasDate {
+                Text("Which kind matters: a use-by is about safety, a "
+                     + "best-before only about quality, and a sell-by is the shop's.")
+            }
         }
+        .listRowInsets(CaptureFormStyle.rowInsets)
+    }
+}
+
+// MARK: - Stored in
+
+/// Keeps' neighbour on every add form: the question, and three places to
+/// answer it with.
+private struct StoredInRow: View {
+    let selection: StorageLocation
+    let recommended: StorageLocation
+    let choose: (StorageLocation) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Stored in")
+            StoredInChips(selection: selection, recommended: recommended, choose: choose)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// Fridge, Freezer, Cupboard, as three glass chips: the selected one tinted,
+/// the suggested one labelled "Recommended" whether or not it is selected —
+/// so after choosing the freezer, you can still see what the app would have
+/// said.
+///
+/// Its own control rather than `FilterChips`, because these share the width
+/// equally and carry a second line, where filter chips size to their words
+/// and scroll. Private here: the add forms are its only users.
+private struct StoredInChips: View {
+    let selection: StorageLocation
+    let recommended: StorageLocation
+    let choose: (StorageLocation) -> Void
+
+    var body: some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                ForEach(StorageLocation.allCases, id: \.self) { place in
+                    chip(place)
+                }
+            }
+        }
+        // The tint slides between chips as Keeps moves the suggestion,
+        // rather than jumping — so a change nobody tapped is noticed.
+        .animation(.snappy, value: selection)
+    }
+
+    private func chip(_ place: StorageLocation) -> some View {
+        let selected = place == selection
+        let isRecommended = place == recommended
+        return Button {
+            choose(place)
+        } label: {
+            VStack(spacing: 2) {
+                HStack(spacing: 5) {
+                    Image(systemName: place.symbol)
+                    Text(place.label)
+                }
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                // Always laid out, and hidden when it does not apply, so the
+                // three chips stay one height and the row never jumps.
+                Text("Recommended")
+                    .font(.caption2.weight(.semibold))
+                    .opacity(isRecommended ? 0.9 : 0)
+            }
+            .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .contentShape(.rect)
+        }
+        // Plain, so a tap lands on this chip alone. A bordered button inside
+        // a Form row makes the whole row one big button, and a tap anywhere
+        // in it would fire all three.
+        .buttonStyle(.plain)
+        .glassEffect(selected ? .regular.tint(.accentColor).interactive() : .regular.interactive(),
+                     in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+        // "Fridge, Recommended, selected, button".
+        .accessibilityLabel(place.label)
+        .accessibilityValue(isRecommended ? "Recommended" : "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("stored-in-\(place.rawValue)")
+    }
+}
+
+/// Why that place was suggested, under the chips.
+///
+/// A fallback — Keeps is "Not sure yet", so the cupboard was picked for want
+/// of anything better — gets the purple question mark. It is a question the
+/// app cannot answer, and purple is what those look like everywhere.
+private struct StoredInFooter: View {
+    let text: String
+    let isFallback: Bool
+
+    var body: some View {
+        if isFallback {
+            Label {
+                Text(text)
+            } icon: {
+                Image(systemName: "questionmark.circle.fill")
+                    .foregroundStyle(StatusTone.question.color)
+            }
+        } else {
+            Text(text)
+        }
+    }
+}
+
+/// How the add forms are laid out: rows a little tighter than a settings
+/// screen, and sections closer together, so the questions that matter fit
+/// above the keyboard — the signed-off mockup's spacing.
+private struct CaptureFormStyle: ViewModifier {
+    static let rowInsets = EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16)
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.defaultMinListRowHeight, 36)
+            .listSectionSpacing(6)
+            .contentMargins(.top, 4, for: .scrollContent)
     }
 }
 
@@ -300,12 +639,19 @@ private struct BarcodeReview: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    SourceBanner(draft: form.draft)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+
                 if form.isQuickReview {
                     quickReview
                 } else {
                     fullReview
                 }
             }
+            .modifier(CaptureFormStyle())
             .navigationTitle(form.isQuickReview ? "Add another" : "Check and save")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -321,7 +667,7 @@ private struct BarcodeReview: View {
             // Pinned below the form rather than in the toolbar: these are the
             // buttons pressed thirty times in a row while unpacking shopping,
             // and they belong where a thumb already is.
-            .safeAreaInset(edge: .bottom) { saveButtons }
+            .safeAreaBar(edge: .bottom) { saveButtons }
             .alert("Couldn't save", isPresented: showingError, presenting: saveError) { _ in
                 Button("OK", role: .cancel) {}
             } message: { message in
@@ -339,85 +685,130 @@ private struct BarcodeReview: View {
     @ViewBuilder
     private var fullReview: some View {
         Section {
-            SourceBanner(draft: form.draft)
-        }
-
-        Section {
             TextField("Name", text: $form.name)
                 .focused($nameFocused)
             TextField("Brand (optional)", text: $form.brand)
             LabeledContent("Barcode") {
                 Text(form.draft.scanned).monospacedDigit()
             }
-        } footer: {
-            Text("Only the name is required. Anything you don't know "
-                 + "can be filled in later — capture is never blocked.")
         }
+        .listRowInsets(CaptureFormStyle.rowInsets)
 
-        amountSection
+        amountSections
 
         Section {
             Picker("Keeps", selection: $form.shelfLifeClass) {
                 Text("Not sure yet").tag(String?.none)
                 ForEach(CaptureSheet.classes, id: \.0) { Text($0.1).tag(Optional($0.0)) }
             }
+            // Not sure yet is an unanswered question, so it is drawn in the
+            // question colour, like every other thing the app can't answer.
+            .tint(form.shelfLifeClass == nil ? StatusTone.question.color : nil)
+            .accessibilityIdentifier("capture-keeps")
+
+            storedInRow
         } footer: {
-            Text("This decides whether a missing date is a gap worth "
-                 + "chasing or simply not applicable. Not sure is a fine "
-                 + "answer — it is flagged to fill in later.")
+            StoredInFooter(text: fullReviewNote, isFallback: form.recommendation.isFallback)
         }
+        .listRowInsets(CaptureFormStyle.rowInsets)
 
         LabelDateSection(hasDate: $form.hasDate, expiresOn: $form.expiresOn,
                          expiryKind: $form.expiryKind)
     }
 
-    private var amountSection: some View {
-        Section {
-            if form.usesPackageSize {
+    /// The suggestion's reason — and, while Keeps is unknown, the reassurance
+    /// that unknown is a fine answer. The note is not there to push anyone
+    /// into guessing a class just to get a better suggestion.
+    private var fullReviewNote: String {
+        let why = StoredInChoice.explanation(for: form.shelfLifeClass)
+        return form.recommendation.isFallback
+            ? why + " Not sure is a fine answer — it's flagged to fill in later."
+            : why
+    }
+
+    /// Package × how many = the total, as the mockup lays it out — then how
+    /// the total is known, under it. With no package size to multiply, the
+    /// amount is one typed quantity and its precision sits beside it.
+    @ViewBuilder
+    private var amountSections: some View {
+        if form.usesPackageSize {
+            Section {
                 packageRows
-                howManyRows
-            } else {
-                quantityRow
+                howManyRow
+            } footer: {
+                amountFooter
             }
-            precisionPicker
-        } header: {
-            Text("How much")
-        } footer: {
-            printedQuantityNote
+            .listRowInsets(CaptureFormStyle.rowInsets)
+
+            Section {
+                precisionPicker
+            }
+            .listRowInsets(CaptureFormStyle.rowInsets)
+        } else {
+            Section {
+                quantityRow
+                precisionPicker
+            } header: {
+                Text("How much")
+            } footer: {
+                printedQuantityNote
+            }
+            .listRowInsets(CaptureFormStyle.rowInsets)
         }
     }
 
     // MARK: Quick review — a repeat purchase
 
     /// The product is already known, so the only questions left are about
-    /// this purchase: how many, and what the label says. Everything else is
-    /// one tap away rather than in the way.
+    /// this purchase: how many, where it is going, and what the label says.
+    /// Everything else is one tap away rather than in the way.
     @ViewBuilder
     private var quickReview: some View {
         Section {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("\(form.name) · already in your pantry")
-                    .font(.headline)
-                if !form.brand.isEmpty {
-                    Text(form.brand).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                IconTile(ItemIcon(name: form.name, brand: form.brand,
+                                  shelfLifeClass: form.shelfLifeClass, baseUnit: form.fixedUnit),
+                         size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(form.name)
+                        .font(.headline)
+                    if !form.brand.isEmpty {
+                        Text(form.brand)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let package = form.lastPackage {
+                        Text("Last time: \(package)")
+                            .font(.subheadline)
+                    }
                 }
-                if let package = form.lastPackage {
-                    Text("Last time: \(package)").font(.subheadline)
-                }
+                Spacer(minLength: 8)
                 Text(form.draft.scanned)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .combine)
         }
+        .listRowInsets(CaptureFormStyle.rowInsets)
 
         Section {
             if form.usesPackageSize {
-                howManyRows
+                howManyRow
             } else {
                 quantityRow
             }
+        } footer: {
+            if form.usesPackageSize { amountFooter }
         }
+        .listRowInsets(CaptureFormStyle.rowInsets)
+
+        Section {
+            storedInRow
+        } footer: {
+            StoredInFooter(text: quickReviewNote, isFallback: form.recommendation.isFallback)
+        }
+        .listRowInsets(CaptureFormStyle.rowInsets)
 
         LabelDateSection(hasDate: $form.hasDate, expiresOn: $form.expiresOn,
                          expiryKind: $form.expiryKind)
@@ -428,7 +819,12 @@ private struct BarcodeReview: View {
                     packageRows
                 }
                 precisionPicker
-                LabeledContent("Keeps", value: CaptureSheet.classLabel(form.shelfLifeClass))
+                LabeledContent("Keeps") {
+                    Text(CaptureSheet.classLabel(form.shelfLifeClass))
+                        .foregroundStyle(form.shelfLifeClass == nil
+                                         ? AnyShapeStyle(StatusTone.question.color)
+                                         : AnyShapeStyle(.secondary))
+                }
                 // Not a picker. Capture reuses a known product as it is, so a
                 // class chosen here would be quietly ignored — and a control
                 // that does nothing is worse than one that is not there.
@@ -438,9 +834,26 @@ private struct BarcodeReview: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .listRowInsets(CaptureFormStyle.rowInsets)
+    }
+
+    /// The shared explanation says "Set Keeps", but Keeps cannot be set on
+    /// this form (see Edit details), so for a product with none the note
+    /// says where it can be.
+    private var quickReviewNote: String {
+        form.recommendation.isFallback
+            ? "Keeps isn't set for this product, so this is only a guess. "
+              + "Set it on the item's page for a better suggestion."
+            : StoredInChoice.explanation(for: form.shelfLifeClass)
     }
 
     // MARK: Pieces
+
+    private var storedInRow: some View {
+        StoredInRow(selection: form.location,
+                    recommended: form.recommendation.location,
+                    choose: { form.storedIn.choose($0) })
+    }
 
     private var packageRows: some View {
         Group {
@@ -461,17 +874,35 @@ private struct BarcodeReview: View {
         }
     }
 
-    private var howManyRows: some View {
-        Group {
-            Stepper(value: $form.howMany, in: 1...99) {
-                LabeledContent("How many", value: form.howMany.formatted())
+    private var howManyRow: some View {
+        Stepper(value: $form.howMany, in: 1...99) {
+            LabeledContent("How many", value: form.howMany.formatted())
+        }
+    }
+
+    /// "500 g × 2 ······ = 1000 g": the working on the left, the answer on
+    /// the right, then the label's own words if Open Food Facts had them.
+    /// With no size to work from, the total says unknown rather than
+    /// disappearing — or, worse, saying 0.
+    private var amountFooter: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                if let working = form.workingText {
+                    Text(working)
+                        .monospacedDigit()
+                }
+                Spacer()
+                if let total = form.totalText {
+                    Text("= \(total)")
+                        .font(.headline)
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                } else {
+                    Text("Total unknown")
+                        .italic()
+                }
             }
-            if let total = form.totalText {
-                Text("= \(total)")
-                    .font(.headline)
-                    .monospacedDigit()
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
+            printedQuantityNote
         }
     }
 
@@ -516,24 +947,37 @@ private struct BarcodeReview: View {
         }
     }
 
+    /// Side by side, the owner's choice: the one used thirty times in a row
+    /// is big, green and first; the one that ends the session is smaller
+    /// beside it, so it is not hit by a thumb on its way to the other.
     private var saveButtons: some View {
-        VStack(spacing: 8) {
+        HStack(spacing: 10) {
             Button {
                 save(scanNext: true)
             } label: {
-                Text("Save & scan next").frame(maxWidth: .infinity)
+                Text("Save & scan next")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 36)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.glassProminent)
             .controlSize(.large)
             .accessibilityIdentifier("save-scan-next")
 
-            Button("Save & done") { save(scanNext: false) }
-                .accessibilityIdentifier("save-done")
+            Button {
+                save(scanNext: false)
+            } label: {
+                Text("Save & done")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 36)
+            }
+            .buttonStyle(.glass)
+            .controlSize(.large)
+            .fixedSize()
+            .accessibilityIdentifier("save-done")
         }
         .disabled(!form.canSave)
-        .padding(.horizontal)
-        .padding(.vertical, 12)
-        .background(.bar)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 2)
     }
 
     private var showingError: Binding<Bool> {
@@ -556,20 +1000,38 @@ private struct BarcodeReview: View {
 /// The words matter more than the colour: "check it" is the instruction
 /// ADR 005 implies — a lookup proposes, the person decides — and an
 /// unreachable lookup says what is true now rather than what was hoped for.
+///
+/// Green when there is an answer to check; purple when there is none, since
+/// "what is this?" is then a question only the person holding the box can
+/// answer — the same purple as every other unanswered question in the app.
 private struct SourceBanner: View {
     let draft: BarcodeDraft
 
     var body: some View {
-        Label {
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(tint)
+                .frame(width: 22)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
                 Text(title)
+                    .font(.subheadline.weight(.semibold))
                 if let detail {
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
-        } icon: {
-            Image(systemName: symbol).foregroundStyle(tint)
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular.tint(tint.opacity(0.12)),
+                     in: .rect(cornerRadius: Theme.Radius.inset, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
     private var title: String {
@@ -585,32 +1047,33 @@ private struct SourceBanner: View {
     private var detail: String? {
         switch draft {
         case .found:
-            "Volunteers enter this data. Fix anything that doesn't match the box."
+            "Volunteer data — fix anything that doesn't match the box."
+        case .known:
+            "Only this purchase is asked about. The product stays as it is."
         case .unreachable:
             // Honest about what exists. The row is marked pending, which is
             // what a retry would look for — but the retry itself is not
             // written, and the banner should not promise one.
             "The barcode is kept with the item. Looking it up again later "
                 + "isn't built yet, so the name you type is what it will be called."
-        case .known, .notFound, .invalid:
-            nil
+        case .notFound, .invalid:
+            "Open Food Facts doesn't know this one, so the name is yours to give."
         }
     }
 
     private var symbol: String {
         switch draft {
         case .found:              "network"
-        case .known:              "checkmark.circle"
-        case .notFound, .invalid: "questionmark.circle"
+        case .known:              "checkmark.circle.fill"
+        case .notFound, .invalid: "questionmark.circle.fill"
         case .unreachable:        "wifi.slash"
         }
     }
 
     private var tint: Color {
         switch draft {
-        case .found, .known:      .green
-        case .notFound, .invalid: .orange
-        case .unreachable:        .secondary
+        case .found, .known:                   .accentColor
+        case .notFound, .invalid, .unreachable: StatusTone.question.color
         }
     }
 }

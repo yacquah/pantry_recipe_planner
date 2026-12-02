@@ -914,7 +914,7 @@ private struct SessionSummary: View {
             List {
                 Section {
                     ForEach(entries) { entry in
-                        LabeledContent(entry.name, value: entry.amount)
+                        LabeledContent(entry.name, value: entry.amount ?? "unknown")
                     }
                 } footer: {
                     Text("Everything here is already in your pantry. To change "

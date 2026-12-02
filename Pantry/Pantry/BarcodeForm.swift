@@ -91,6 +91,13 @@ struct BarcodeForm {
     /// (ADR 002), until somebody who has the food in front of them says.
     var shelfLifeClass: String?
 
+    /// Where it is going (ADR 012). Starts with nothing chosen, so the form
+    /// shows the rule's suggestion for `shelfLifeClass` — and keeps showing
+    /// the suggestion for whatever Keeps is changed to, until the person
+    /// taps a place. For a repeat purchase the class is the product's own,
+    /// so the suggestion comes from what is already known about it.
+    var storedIn = StoredInChoice()
+
     var hasDate = false
     var expiresOn = Date()
     var expiryKind = "best_before"
@@ -161,6 +168,14 @@ struct BarcodeForm {
     /// Repeat purchases get the short form: how many, and the date.
     var isQuickReview: Bool { isKnown }
 
+    /// The place the chips show selected, and the place the request saves.
+    var location: StorageLocation { storedIn.location(for: shelfLifeClass) }
+
+    /// The place to label "Recommended", whatever is selected.
+    var recommendation: LocationRecommendation {
+        StoredInChoice.recommendation(for: shelfLifeClass)
+    }
+
     var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
     var canSave: Bool { !trimmedName.isEmpty }
 
@@ -192,6 +207,12 @@ struct BarcodeForm {
         guard usesPackageSize else { return quantityText }
         guard let packageText else { return "" }
         return howMany > 1 ? "\(howMany) × \(packageText)" : packageText
+    }
+
+    /// The sum behind the total, for the left of the line under the stepper:
+    /// "500 g × 2". Nil until there is a package size to multiply.
+    var workingText: String? {
+        packageText.map { "\($0) × \(howMany)" }
     }
 
     /// The total, for the line under the stepper and the session list.
@@ -228,13 +249,18 @@ struct BarcodeForm {
             // Packaging only travels with a size. "Six to a pack", with no
             // idea six of what, is not packaging — it is a guess in waiting.
             unitsPerContainer: size == nil ? nil : unitsPerContainer,
-            sizePerUnit: size
+            sizePerUnit: size,
+            // Always sent, even when nobody touched the chips. The engine
+            // would store the same suggestion for a nil, but it works it out
+            // from the product's class as saved — and a form should save
+            // exactly the place it showed, not trust two copies to agree.
+            storedIn: location.rawValue
         )
     }
 
     /// What the session list at the end shows for this item.
     var sessionEntry: SessionEntry {
-        SessionEntry(name: trimmedName, amount: totalText ?? "amount unknown",
+        SessionEntry(name: trimmedName, amount: totalText, place: location,
                      key: draft.key ?? draft.scanned)
     }
 
@@ -255,7 +281,12 @@ struct BarcodeForm {
 struct SessionEntry: Identifiable {
     let id = UUID()
     let name: String
-    let amount: String
+    /// "1020 g". Nil when the amount could not be worked out — and the list
+    /// then says "unknown", never a zero (rule 3).
+    let amount: String?
+    /// Where it went, so a fridge item filed in the cupboard by a hurried
+    /// tap is caught on the receipt rather than found in a week.
+    let place: StorageLocation
     /// The normalised barcode, so a repeat can be named — "Cheerios again?"
     let key: String
 }
