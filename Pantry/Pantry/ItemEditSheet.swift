@@ -47,6 +47,8 @@ struct ItemEditSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                preview
+
                 if let refusal {
                     Section {
                         Label(refusal, systemImage: "exclamationmark.triangle")
@@ -111,6 +113,35 @@ struct ItemEditSheet: View {
                 Text("There's already \(lookalikes.joined(separator: " and ")). "
                      + "Saving keeps this as a separate item.")
             }
+        }
+    }
+
+    /// The item as it will look once saved: its icon and name, updating as
+    /// they are typed.
+    ///
+    /// The icon is worked out from the name every time it is drawn — nothing
+    /// is stored (`ItemIcon`) — so renaming "Lipton box" to "Lipton tea" turns
+    /// the plain box into a cup here first, which is a quick check that the
+    /// new name says what it is.
+    private var preview: some View {
+        Section {
+            HStack(spacing: 12) {
+                IconTile(ItemIcon(name: trimmedName, brand: trimmedBrand,
+                                  shelfLifeClass: shelfLifeClass, baseUnit: baseUnit),
+                         size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(trimmedName.isEmpty ? "No name yet" : trimmedName)
+                        .font(.headline)
+                        .foregroundStyle(trimmedName.isEmpty ? .secondary : .primary)
+                    if let trimmedBrand {
+                        Text(trimmedBrand)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .combine)
         }
     }
 

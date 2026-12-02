@@ -1,11 +1,11 @@
 import SwiftUI
 import PantryCore
 
-/// Where a pantry row leads: one lot, by its id.
+/// Where a pantry tile leads: one lot, by its id.
 ///
-/// A row pushes this rather than the lot itself, so what is pushed stays
+/// A tile pushes this rather than the lot itself, so what is pushed stays
 /// true however the data changes underneath. The page reads the lot fresh
-/// when it opens, instead of showing a copy taken when the row was drawn.
+/// when it opens, instead of showing a copy taken when the tile was drawn.
 struct ItemRoute: Hashable {
     let lotId: Int64
 }
@@ -17,7 +17,14 @@ struct ItemRoute: Hashable {
 /// (ADR 011). Correcting a fact — a misspelt name, a class nobody set, a
 /// misread label — goes through Edit, because nothing happened in the
 /// kitchen. Opening or freezing it did happen, so those are actions on the
-/// page, beside the state they change.
+/// page, beside the state they change. Where it is kept is a fact that is
+/// put right in place, on its own row, because it is one tap to get wrong
+/// and one tap to fix.
+///
+/// The page is a scroll of cards on the grouped background rather than a
+/// List: the tiles it is opened from are cards, and the page reads as the
+/// tile opened out — the same icon, the same badge, with the detail the tile
+/// had no room for.
 struct ItemDetailView: View {
     let store: PantryStore
     let lotId: Int64
@@ -32,6 +39,10 @@ struct ItemDetailView: View {
     @State private var recounting: InventoryItem?
     @State private var changing: StateChange?
     @State private var refusal: String?
+
+    /// Whether the big name at the top has scrolled under the bar, so the
+    /// bar can take over saying what this page is about.
+    @State private var headerHidden = false
 
     /// The two things that can happen to a lot from this page.
     enum StateChange: String, Identifiable {
@@ -48,13 +59,29 @@ struct ItemDetailView: View {
                                        systemImage: "exclamationmark.triangle")
             }
         }
+        .background { background }
+        // The title is still set — it is what the back button's long-press
+        // menu and VoiceOver call this page — but drawn only once the big
+        // name in the header has scrolled away, so it is never said twice.
         .navigationTitle(detail?.item.name ?? "")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text(detail?.item.name ?? "")
+                    .font(.headline)
+                    .lineLimit(1)
+                    .opacity(headerHidden ? 1 : 0)
+                    .animation(.easeInOut(duration: 0.15), value: headerHidden)
+                    .accessibilityHidden(!headerHidden)
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button("Edit") { editing = true }
                     .disabled(detail == nil)
             }
         }
+        // A page about one thing: the tab bar would only cover the bottom of
+        // its history. Back is how you leave.
+        .toolbar(.hidden, for: .tabBar)
         .onAppear(perform: refresh)
         // Each sheet re-reads the lot when it closes, whatever happened on
         // it: a save changed the lot, and a cancel cost one cheap read.
@@ -83,53 +110,98 @@ struct ItemDetailView: View {
         hasRead = true
     }
 
-    private func page(_ detail: LotDetail) -> some View {
-        let item = detail.item
-        return List {
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let brand = item.brand {
-                        Text(brand).foregroundStyle(.secondary)
-                    }
-                    QuantityText(item: item)
-                        .font(.title2)
-                    RemainingBar(fraction: item.remainingFraction)
-                }
-                .padding(.vertical, 4)
+    /// The grouped background, washed at the top with the item's own colour
+    /// — the honey page is faintly gold, the milk page faintly blue — so the
+    /// page visibly belongs to the tile it came from.
+    private var background: some View {
+        ZStack(alignment: .top) {
+            Theme.screenBackground
+            if let item = detail?.item {
+                LinearGradient(colors: [ItemIcon(item).tint.opacity(0.22),
+                                        ItemIcon(item).tint.opacity(0)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 320)
             }
+        }
+        .ignoresSafeArea()
+    }
 
-            if let reason = item.attentionReason {
-                Section {
+    private func page(_ detail: LotDetail) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                header(detail)
+
+                if let reason = detail.item.attentionReason {
                     attention(reason, detail)
                 }
-            }
 
-            keeps(detail)
-            purchase(detail)
-            product(detail)
-            history(detail)
+                amount(detail)
+                facts(detail)
+                purchase(detail)
+                stateButtons(detail)
+                product(detail)
+                history(detail)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
+        }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            // The header is about 70 points tall; past that it is under the bar.
+            geometry.contentOffset.y + geometry.contentInsets.top > 70
+        } action: { _, hidden in
+            headerHidden = hidden
         }
     }
 
-    // MARK: Needs attention
+    // MARK: Header
 
-    private func attention(_ reason: String, _ detail: LotDetail) -> some View {
-        HStack {
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Needs attention")
-                    Text(reason)
+    /// The icon, the name, and what it is: "Clover · 340 g package".
+    private func header(_ detail: LotDetail) -> some View {
+        HStack(spacing: 14) {
+            IconTile(ItemIcon(detail.item), size: 64)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(detail.item.name)
+                    .font(.title.bold())
+                    .fontDesign(.rounded)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if let line = ItemWording.packageLine(detail) {
+                    Text(line)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-            } icon: {
-                Image(systemName: "questionmark.circle")
-                    .foregroundStyle(.orange)
             }
-            Spacer(minLength: 12)
-            Button("Fix") { fix(detail) }
-                .buttonStyle(.bordered)
+            Spacer(minLength: 0)
         }
+        .padding(.top, 4)
+    }
+
+    // MARK: Needs a look
+
+    /// ADR 002's flag, surfaced where it can be fixed. Purple, and asked as a
+    /// question: the app is short of a fact, nothing is wrong with the food.
+    private func attention(_ reason: String, _ detail: LotDetail) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "questionmark.circle.fill")
+                .font(.title2)
+                .foregroundStyle(StatusTone.question.color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ItemWording.attentionQuestion(detail.item) ?? "Needs a look")
+                    .font(.subheadline.weight(.semibold))
+                Text(reason.prefix(1).uppercased() + reason.dropFirst())
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Button("Fix") { fix(detail) }
+                .buttonStyle(.glassProminent)
+                .tint(StatusTone.question.color)
+        }
+        .padding(14)
+        .glassEffect(.regular.tint(StatusTone.question.color.opacity(0.14)),
+                     in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
     /// Where Fix goes depends on what is missing.
@@ -149,63 +221,225 @@ struct ItemDetailView: View {
         }
     }
 
-    // MARK: Keeps
+    // MARK: How much
 
-    /// How the food keeps, and the date that follows from it.
+    /// "510 g of 510 g · unopened", the bar, and the tile's badge.
     ///
-    /// Never a bare date (ADR 001). The provenance line uses the list's own
-    /// words, so "worked out from opened" means one thing everywhere.
-    private func keeps(_ detail: LotDetail) -> some View {
+    /// The bar is simply absent when the amount is unknown, and the amount
+    /// says "unknown" rather than 0 (rule 3) — `QuantityText` and
+    /// `RemainingBar` both see to that.
+    private func amount(_ detail: LotDetail) -> some View {
+        let item = detail.item
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                QuantityText(item: item)
+                    .font(.title2.bold())
+                    .fontDesign(.rounded)
+                let context = ItemWording.quantityContext(detail)
+                if !context.isEmpty {
+                    Text(context)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Badge(ExpiryBadge(item))
+            }
+            RemainingBar(fraction: item.remainingFraction, height: 6)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardBackground()
+    }
+
+    // MARK: The facts
+
+    /// When it goes, how it keeps, and where it is.
+    ///
+    /// Never a bare date (ADR 001): the date always says where it came from,
+    /// in the same words the Use soon card uses, so "estimated" means one
+    /// thing everywhere.
+    private func facts(_ detail: LotDetail) -> some View {
         let item = detail.item
         let source = item.expirySource ?? "unknown"
-        return Section("Keeps") {
-            Text(CaptureSheet.classLabel(item.shelfLifeClass))
-            LabeledContent {
-                Text(ItemWording.effectiveDate(
-                    item.effectiveDate, source: source,
+        let dateUnknown = source == "unknown"
+            || ((item.effectiveDate ?? "").isEmpty && source != "not_applicable")
+        return ItemCard {
+            FactRow(symbol: "calendar", label: "Date") {
+                Text(ItemWording.dateWithProvenance(
+                    item.effectiveDate, source: source, kind: item.expiryKind,
                     monthOnly: source == "label" && detail.expiresOnPrecision == "month"))
-                    .monospacedDigit()
-            } label: {
-                Text("Date")
-                Text(ExpiryRow.provenance(source: source, kind: detail.expiryKind))
+                    .foregroundStyle(dateUnknown ? AnyShapeStyle(StatusTone.question.color)
+                                                 : AnyShapeStyle(.primary))
             }
+            FactDivider()
+            FactRow(symbol: "leaf", label: "Keeps") {
+                if item.shelfLifeClass == nil {
+                    Text("How does it keep?")
+                        .foregroundStyle(StatusTone.question.color)
+                } else {
+                    Text(CaptureSheet.classLabel(item.shelfLifeClass))
+                }
+            }
+            .accessibilityIdentifier("fact-keeps")
+            FactDivider()
+            storedIn(detail)
         }
+    }
+
+    /// Where it is kept, with the one control on the page that changes a
+    /// fact in place.
+    ///
+    /// A menu of the three places rather than a trip to Edit: moving the milk
+    /// to the fridge door should cost one tap, not a form. Not a `FactRow`,
+    /// because that reads its row as one sentence to VoiceOver, which would
+    /// swallow the button.
+    private func storedIn(_ detail: LotDetail) -> some View {
+        let location = detail.item.location
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                Image(systemName: location?.symbol ?? "questionmark.square.dashed")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                Text("Stored in")
+                    .foregroundStyle(.secondary)
+                if let location {
+                    Text(location.label)
+                } else {
+                    // Written before places existed (migration 006): not the
+                    // cupboard, not anywhere — a question.
+                    Text("Where is it kept?")
+                        .foregroundStyle(StatusTone.question.color)
+                }
+                Spacer(minLength: 8)
+                Menu {
+                    Picker("Stored in", selection: storedInSelection(detail)) {
+                        ForEach(StorageLocation.allCases, id: \.self) { place in
+                            Label(place.label, systemImage: place.symbol)
+                                .tag(Optional(place))
+                        }
+                    }
+                } label: {
+                    Text("Change")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 4)
+                }
+                .buttonStyle(.glass)
+                .fixedSize()
+                .accessibilityIdentifier("stored-in-change")
+            }
+            .font(.subheadline)
+            Text(location == .freezer
+                 ? "Taking it out of the freezer also marks it not frozen."
+                 : "Moving it to the freezer also marks it frozen.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.leading, 34)
+        }
+        .padding(.vertical, 3)
+    }
+
+    /// The menu's choice, written straight to the store. Choosing where it
+    /// already is writes nothing.
+    private func storedInSelection(_ detail: LotDetail) -> Binding<StorageLocation?> {
+        Binding(
+            get: { detail.item.location },
+            set: { place in
+                guard let place, place != detail.item.location else { return }
+                act { store.setStoredIn(lot: detail.id, location: place) }
+            }
+        )
     }
 
     // MARK: This purchase
 
     private func purchase(_ detail: LotDetail) -> some View {
-        Section {
-            LabeledContent("Bought", value: ItemWording.day(detail.acquiredOn))
-            LabeledContent("Label date", value: ItemWording.labelDate(detail))
-            LabeledContent("Opened", value: ItemWording.opened(detail))
-            LabeledContent("Frozen", value: ItemWording.frozen(detail))
-
-            // The undo appears only once the state is set. An unknown state
-            // (nobody said) is not "opened", so it offers opening, not undo.
-            if detail.isOpened == true {
-                Button("Mark as not opened") { act { store.clearOpened(lot: detail.id) } }
-            } else {
-                Button("I opened it…") { changing = .opened }
+        let source = detail.item.expirySource ?? "unknown"
+        return ItemCard(title: "This purchase") {
+            FactRow(symbol: "cart", label: "Bought", value: ItemWording.day(detail.acquiredOn))
+            // The label's date is already the Date above when it is the one
+            // the app goes by. Shown here only when something else won —
+            // an opened jar still has its best-before printed on it.
+            if source != "label", detail.expiresOn != nil {
+                FactDivider()
+                FactRow(symbol: "tag", label: "Label date", value: ItemWording.labelDate(detail))
             }
-
-            if detail.isFrozen == true {
-                Button("Mark as not frozen") { act { store.clearFrozen(lot: detail.id) } }
-            } else if detail.canSplit {
-                Button("I froze it…") { changing = .frozen }
-            } else {
-                // Nothing to ask: one of something goes in the freezer whole.
-                Button("I froze it") { act { store.markFrozen(lot: detail.id, quantity: nil) } }
+            FactDivider()
+            FactRow(symbol: "lock.open", label: "Opened") {
+                answer(ItemWording.opened(detail), question: "Has it been opened?")
             }
-        } header: {
-            Text("This purchase")
-        } footer: {
+            FactDivider()
+            FactRow(symbol: "snowflake", label: "Frozen") {
+                answer(ItemWording.frozen(detail), question: "Has it been frozen?")
+            }
+        }
+    }
+
+    /// A stored yes or no, or — when nobody said — the question, in purple.
+    /// "Not recorded" is not "no" (the schema's NULL), so it is not drawn
+    /// like one.
+    @ViewBuilder
+    private func answer(_ text: String?, question: String) -> some View {
+        if let text {
+            Text(text)
+        } else {
+            Text(question).foregroundStyle(StatusTone.question.color)
+        }
+    }
+
+    /// I opened it… and I froze it…, or their undo once the state is set.
+    ///
+    /// The undo appears only once the state is set. An unknown state (nobody
+    /// said) is not "opened", so it offers opening, not undo. Glass, side by
+    /// side, because they are the two things that happen to food after it is
+    /// bought, and they sit together under the facts they change.
+    private func stateButtons(_ detail: LotDetail) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    if detail.isOpened == true {
+                        stateButton("Mark as not opened", symbol: "arrow.uturn.backward") {
+                            act { store.clearOpened(lot: detail.id) }
+                        }
+                    } else {
+                        stateButton("I opened it…", symbol: "lock.open") { changing = .opened }
+                    }
+
+                    if detail.isFrozen == true {
+                        stateButton("Mark as not frozen", symbol: "arrow.uturn.backward") {
+                            act { store.clearFrozen(lot: detail.id) }
+                        }
+                    } else if detail.canSplit {
+                        stateButton("I froze it…", symbol: "snowflake") { changing = .frozen }
+                    } else {
+                        // Nothing to ask: one of something goes in the freezer whole.
+                        stateButton("I froze it", symbol: "snowflake") {
+                            act { store.markFrozen(lot: detail.id, quantity: nil) }
+                        }
+                    }
+                }
+            }
             if detail.canSplit {
                 Text("Opening or freezing some of it moves that part to a lot of "
                      + "its own, because it now keeps for a different length of "
                      + "time from the rest.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
             }
         }
+    }
+
+    private func stateButton(_ title: String, symbol: String,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: 32)
+        }
+        .buttonStyle(.glass)
     }
 
     /// Runs a change made straight from the page, and shows why if it was
@@ -226,13 +460,22 @@ struct ItemDetailView: View {
     // MARK: Product
 
     private func product(_ detail: LotDetail) -> some View {
-        Section("Product") {
-            LabeledContent("Unit", value: detail.item.baseUnit ?? "Not set")
+        ItemCard(title: "Product") {
+            FactRow(symbol: "scalemass", label: "Unit") {
+                if let unit = detail.item.baseUnit {
+                    Text(unit)
+                } else {
+                    Text("What is it counted in?")
+                        .foregroundStyle(StatusTone.question.color)
+                }
+            }
+            FactDivider()
             if detail.barcodes.isEmpty {
-                LabeledContent("Barcode", value: "None")
+                FactRow(symbol: "barcode", label: "Barcode", value: "None")
             } else {
-                ForEach(detail.barcodes, id: \.self) { code in
-                    LabeledContent("Barcode") {
+                ForEach(Array(detail.barcodes.enumerated()), id: \.element) { index, code in
+                    if index > 0 { FactDivider() }
+                    FactRow(symbol: "barcode", label: "Barcode") {
                         Text(code).monospacedDigit()
                     }
                 }
@@ -242,24 +485,89 @@ struct ItemDetailView: View {
 
     // MARK: History
 
+    /// The ledger, newest first: what happened last is what a person opens
+    /// the page to check.
     private func history(_ detail: LotDetail) -> some View {
-        Section {
-            if detail.history.isEmpty {
-                Text("Nothing recorded yet")
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            ItemCard(title: "History") {
+                if detail.history.isEmpty {
+                    Text("Nothing recorded yet")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 3)
+                }
+                ForEach(Array(detail.history.reversed().enumerated()), id: \.element.id) { index, entry in
+                    if index > 0 { FactDivider() }
+                    HistoryRow(entry: entry, unit: detail.item.baseUnit)
+                }
             }
-            ForEach(detail.history) { entry in
-                Text(ItemWording.line(entry, unit: detail.item.baseUnit))
-                    .font(.subheadline)
-            }
-        } header: {
-            Text("History")
-        } footer: {
             // ADR 003, said where it applies. Nothing on this page, Edit
             // included, can change a line above.
             Text("The ledger is never edited. A wrong amount is put right "
                  + "by a recount, which is added to the end.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
         }
+    }
+}
+
+// MARK: - Pieces of the page
+
+/// A card of facts on the item page: an optional small heading, then rows on
+/// a solid rounded card. Solid rather than glass, as `GlassCard` advises for
+/// content on the plain grouped background — glass is kept for the controls.
+struct ItemCard<Content: View>: View {
+    var title: String? = nil
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let title {
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 4)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            VStack(alignment: .leading, spacing: 8) { content }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .cardBackground()
+        }
+    }
+}
+
+/// The hairline between two rows of a card, indented past the symbols so the
+/// symbols read as a column.
+struct FactDivider: View {
+    var body: some View {
+        Divider().padding(.leading, 34)
+    }
+}
+
+/// One ledger entry: what happened, how sure, and when.
+private struct HistoryRow: View {
+    let entry: LedgerEntry
+    let unit: String?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: ItemWording.symbol(for: entry))
+                .foregroundStyle(.tint)
+                .frame(width: 22)
+                .accessibilityHidden(true)
+            Text(ItemWording.event(entry, unit: unit))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Text(ItemWording.short(entry.occurredAt))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .font(.subheadline)
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -309,7 +617,10 @@ extension LotDetail {
 /// Opening part of such a lot also asks whether any of it is left — see
 /// `Outcome` — so a pack cooked the moment it was opened is recorded as
 /// eaten, not kept as an opened lot that no longer exists.
-private struct StateChangeSheet: View {
+///
+/// Internal rather than private so the pantry's long-press menu can ask the
+/// same question the item page does, in the same words.
+struct StateChangeSheet: View {
     let store: PantryStore
     let detail: LotDetail
     let change: ItemDetailView.StateChange
@@ -348,9 +659,14 @@ private struct StateChangeSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    ItemSummaryHeader(item: detail.item)
+                }
+
                 if let refusal {
                     Section {
-                        Text(refusal).foregroundStyle(.red)
+                        Label(refusal, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
                     }
                 }
 
@@ -359,10 +675,11 @@ private struct StateChangeSheet: View {
                         HStack {
                             TextField("Amount", text: $amount)
                                 .keyboardType(.decimalPad)
+                                .font(.title3.weight(.semibold))
+                                .fontDesign(.rounded)
                             Text(detail.item.baseUnit ?? "")
                                 .foregroundStyle(.secondary)
                         }
-                        LabeledContent("In this lot") { QuantityText(item: detail.item) }
                     } header: {
                         Text(change == .opened ? "How much did you open?"
                                                : "How much went in the freezer?")
@@ -408,6 +725,14 @@ private struct StateChangeSheet: View {
                         } else {
                             Text("How long it keeps once opened is counted from this day.")
                         }
+                    }
+                }
+
+                if change == .frozen {
+                    Section {
+                    } footer: {
+                        Text("What goes in the freezer is filed under Freezer "
+                             + "in the pantry too.")
                     }
                 }
             }
@@ -497,50 +822,134 @@ private struct StateChangeSheet: View {
 
 /// How the item screen says things. Kept apart from the view so the phrasing
 /// is in one place, and every line of it reads the stored value rather than
-/// a guess at one.
+/// a guess at one. The pantry's Use soon card borrows the date line, so a
+/// date reads the same on the card and on the page.
 enum ItemWording {
 
-    /// The date the app goes by, in words — or what stands in for one.
-    static func effectiveDate(_ date: String?, source: String, monthOnly: Bool) -> String {
-        guard let date, !date.isEmpty else {
-            return source == "not_applicable" ? "—" : "Unknown"
+    /// The date the app goes by, with where it came from — never a bare date
+    /// (ADR 001). "best before 14 Feb · from label", "around 3 Dec ·
+    /// estimated since opening", "Doesn't expire".
+    ///
+    /// A worked-out date says "around", the way the badges add a "~": an
+    /// estimate must never pass for something printed on the pack. With no
+    /// date to give, it says so as a question, which the screen draws purple.
+    static func dateWithProvenance(
+        _ date: String?, source: String, kind: String?, monthOnly: Bool
+    ) -> String {
+        if source == "not_applicable" { return "Doesn't expire" }
+        guard let date, !date.isEmpty, source != "unknown" else {
+            return "No date — is there one on the label?"
         }
-        return monthOnly ? month(date) : day(date)
+        if source == "label" {
+            let when = monthOnly ? month(date) : short(date)
+            return "\(kindWords(kind)) \(when) · from label"
+        }
+        let how: String
+        switch source {
+        case "derived_opened": how = "estimated since opening"
+        case "derived_frozen": how = "estimated in the freezer"
+        default:               how = "estimated"
+        }
+        return "around \(short(date)) · \(how)"
+    }
+
+    /// "use by", "best before", "sell by" — or plain "dated" when the label's
+    /// kind was never recorded.
+    static func kindWords(_ kind: String?) -> String {
+        switch kind {
+        case "use_by":      "use by"
+        case "best_before": "best before"
+        case "sell_by":     "sell by"
+        default:            "dated"
+        }
     }
 
     static func labelDate(_ detail: LotDetail) -> String {
         guard let date = detail.expiresOn else { return "None" }
-        let when = detail.expiresOnPrecision == "month" ? month(date) : day(date)
-        let kind = detail.expiryKind.map { " · " + $0.replacingOccurrences(of: "_", with: " ") } ?? ""
-        return when + kind
+        let when = detail.expiresOnPrecision == "month" ? month(date) : short(date)
+        return "\(kindWords(detail.expiryKind)) \(when)"
     }
 
-    /// Yes, no — or not recorded, which is neither.
-    static func opened(_ detail: LotDetail) -> String {
+    /// What the product is, beyond its name: "Clover · 340 g package". Nil
+    /// when neither a brand nor a size was ever recorded.
+    static func packageLine(_ detail: LotDetail) -> String? {
+        var parts: [String] = []
+        if let brand = detail.item.brand, !brand.isEmpty { parts.append(brand) }
+        if let size = detail.sizePerUnit, size > 0, let unit = detail.item.baseUnit {
+            parts.append("\(BarcodeForm.plain(size)) \(unit) " + (detail.holdsSeveral ? "each" : "package"))
+        } else if let units = detail.unitsPerContainer, units > 1 {
+            parts.append("pack of \(units)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// The words after the amount: "of 510 g · unopened".
+    ///
+    /// The total only beside a known amount — "unknown of 510 g" says
+    /// nothing — and the state only when it was recorded: a lot nobody said
+    /// was opened is not "unopened".
+    static func quantityContext(_ detail: LotDetail) -> String {
+        let item = detail.item
+        var parts: [String] = []
+        if item.balance != nil, let total = item.capturedTotal {
+            // "10 count of 10", not "of 10 count": the amount beside it has
+            // already said what is being counted.
+            let unit = item.baseUnit.flatMap { $0 == "count" ? nil : " \($0)" } ?? ""
+            parts.append("of \(BarcodeForm.plain(total))\(unit)")
+        }
+        if item.isFrozen == true {
+            parts.append("frozen")
+        } else if item.isOpened == true {
+            parts.append("opened")
+        } else if item.isOpened == false {
+            parts.append("unopened")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Yes, or not yet — or nil when it was never recorded, which is neither,
+    /// and which the page asks about instead.
+    static func opened(_ detail: LotDetail) -> String? {
         switch detail.isOpened {
-        case true?:  detail.openedOn.map { "Yes, on \(day($0))" } ?? "Yes, day not recorded"
-        case false?: "No"
-        case nil:    "Not recorded"
+        case true?:  detail.openedOn.map { "Yes, on \(short($0))" } ?? "Yes, day not recorded"
+        case false?: "Not yet"
+        case nil:    nil
         }
     }
 
-    static func frozen(_ detail: LotDetail) -> String {
+    static func frozen(_ detail: LotDetail) -> String? {
         switch detail.isFrozen {
         case true?:  "Yes"
         case false?: "No"
-        case nil:    "Not recorded"
+        case nil:    nil
         }
     }
 
-    /// One ledger entry in plain words: "Captured 400 g · measured · 2 Oct".
+    /// The question behind an item's flag, for the purple banner: what a
+    /// person would need to answer to clear it.
+    ///
+    /// Follows `InventoryItem.attentionReason` case for case and in the same
+    /// order, so the question always matches the reason printed under it; a
+    /// test holds the two together.
+    static func attentionQuestion(_ item: InventoryItem) -> String? {
+        if item.baseUnit == nil              { return "What is it counted in?" }
+        if item.balance == nil               { return "How much is there?" }
+        if item.unknownEvents > 0            { return "How much is left?" }
+        if item.expirySource == "unknown"    { return "When does it need using?" }
+        if item.shelfLifeClass == nil        { return "How does it keep?" }
+        return nil
+    }
+
+    /// One ledger entry in plain words: "Added 400 g · measured".
     ///
     /// The precision stays in, because it is part of the record: a weighed
-    /// 400 g and an eyeballed one are different facts (ADR 003).
-    static func line(_ entry: LedgerEntry, unit: String?) -> String {
+    /// 400 g and an eyeballed one are different facts (ADR 003). The date is
+    /// drawn separately, on the right.
+    static func event(_ entry: LedgerEntry, unit: String?) -> String {
         let what: String
         switch entry.reason {
         case "CAPTURE":
-            what = "Captured \(amount(entry.delta, unit))"
+            what = "Added \(amount(entry.delta, unit))"
         case "COOK":
             what = "Cooked \(amount(entry.delta, unit))" + (entry.recipeName.map { " in \($0)" } ?? "")
         case "CONSUME":
@@ -559,9 +968,21 @@ enum ItemWording {
         default:
             what = entry.reason.capitalized
         }
-        return [what, entry.precision, short(entry.occurredAt)]
-            .compactMap { $0 }
-            .joined(separator: " · ")
+        return [what, entry.precision].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// The symbol beside an entry, the same one the long-press menu and the
+    /// ledger sheet use for that action.
+    static func symbol(for entry: LedgerEntry) -> String {
+        switch entry.reason {
+        case "CAPTURE":    "plus.circle"
+        case "COOK":       "frying.pan"
+        case "CONSUME":    LedgerAction.eat.symbol
+        case "WASTE":      LedgerAction.waste.symbol
+        case "ADJUSTMENT": LedgerAction.recount.symbol
+        case "TRANSFER":   "arrow.left.arrow.right"
+        default:           "circle"
+        }
     }
 
     /// A signed ledger amount as a person says it: no sign, the unit after.

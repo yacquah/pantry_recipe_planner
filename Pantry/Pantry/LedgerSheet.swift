@@ -48,6 +48,7 @@ struct LedgerSheet: View {
     @State private var amount = ""
     @State private var precision = "estimated"
     @State private var wasteReason = "expired"
+    @State private var refusal: String?
 
     /// The sub-reasons from ADR 003, in the words the table uses. Each routes
     /// to a different fix, which is why they are not one "wasted" bucket.
@@ -72,15 +73,22 @@ struct LedgerSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("On hand") { QuantityText(item: item) }
-                } header: {
-                    Text(item.name)
+                    ItemSummaryHeader(item: item)
+                }
+
+                if let refusal {
+                    Section {
+                        Label(refusal, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
+                    }
                 }
 
                 Section {
                     HStack {
                         TextField("Amount", text: $amount)
                             .keyboardType(.decimalPad)
+                            .font(.title3.weight(.semibold))
+                            .fontDesign(.rounded)
                         Text(item.baseUnit ?? "")
                             .foregroundStyle(.secondary)
                     }
@@ -134,17 +142,31 @@ struct LedgerSheet: View {
         return action == .recount ? (value >= 0 ? value : nil) : (value > 0 ? value : nil)
     }
 
+    /// Closes only once the entry has landed, like every other save in the app.
+    ///
+    /// A refusal — eating more than the lot holds, say — is shown here, on
+    /// the sheet that caused it, and then cleared from the store. Left there,
+    /// the pantry tab would read it as a pantry that could not be opened and
+    /// swap the whole grid for an error screen. A recount gives no answer of
+    /// its own, so the store's error is what says it was refused.
     private func save() {
         guard let quantity else { return }
+        let landed: Bool
         switch action {
         case .eat:
-            store.eat(lot: item.lotId, quantity: quantity, precision: precision)
+            landed = store.eat(lot: item.lotId, quantity: quantity, precision: precision)
         case .waste:
-            store.waste(lot: item.lotId, quantity: quantity,
-                        reason: wasteReason, precision: precision)
+            landed = store.waste(lot: item.lotId, quantity: quantity,
+                                 reason: wasteReason, precision: precision)
         case .recount:
             store.recount(lot: item.lotId, observed: quantity, precision: precision)
+            landed = store.errorMessage == nil
         }
-        dismiss()
+        if landed {
+            dismiss()
+        } else {
+            refusal = store.errorMessage ?? "The pantry's database isn't open."
+            store.dismissError()
+        }
     }
 }
