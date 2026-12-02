@@ -653,6 +653,8 @@ struct BarcodeScanner: UIViewControllerRepresentable {
     static func dismantleUIViewController(_ scanner: DataScannerViewController,
                                           coordinator: Coordinator) {
         scanner.stopScanning()
+        // A torch left on with no camera on screen has no off switch.
+        Torch.set(false)
     }
 
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
@@ -703,19 +705,39 @@ struct BarcodeScanner: UIViewControllerRepresentable {
 
 /// The flashlight, for a cupboard with the light behind you.
 ///
-/// It is the same hardware the scanner's camera uses, switched through the
-/// default video device. Every path that stops the camera turns it off too:
-/// a torch left burning after the screen closed is a flat battery somebody
-/// does not understand.
+/// VisionKit's scanner has no torch control, so the light is switched on a
+/// camera device directly — and WHICH device turns out to matter. A phone
+/// with more than one back lens describes the same hardware several ways: the
+/// single wide camera, and a combined camera that hands between lenses for
+/// close-ups. The scanner runs on the combined one. Lighting the torch
+/// through the single wide camera claims that camera for a second client, and
+/// iOS interrupts the scanner's session to allow it — reason
+/// `videoDeviceInUseByAnotherClient`. The picture froze until the light went
+/// off. Found on an iPhone 15 Plus with the session's interruption
+/// notifications logged: the wide camera interrupted the scanner every time,
+/// the combined camera never did, and codes kept scanning with the light on.
+///
+/// Every path that stops the camera turns it off too: a torch left burning
+/// after the screen closed is a flat battery somebody does not understand.
 enum Torch {
     /// Asked once. The hardware does not grow a torch mid-session, and this
     /// is read every time the top bar is drawn.
-    static let isAvailable: Bool = AVCaptureDevice.default(for: .video)?.hasTorch ?? false
+    static let isAvailable: Bool = scannerCamera()?.hasTorch ?? false
+
+    /// The camera the light was switched on through, so it is switched off
+    /// through the same one. Two device objects can share one physical
+    /// light, and asking the other to turn it off can find it already
+    /// reporting "off" and do nothing.
+    private static var lit: AVCaptureDevice?
 
     static func set(_ on: Bool) {
-        guard let device = AVCaptureDevice.default(for: .video), device.hasTorch else { return }
+        guard let device = on ? scannerCamera() : (lit ?? scannerCamera()),
+              device.hasTorch else { return }
         let mode: AVCaptureDevice.TorchMode = on ? .on : .off
-        guard device.torchMode != mode, device.isTorchModeSupported(mode) else { return }
+        guard device.torchMode != mode, device.isTorchModeSupported(mode) else {
+            if !on { lit = nil }
+            return
+        }
         do {
             try device.lockForConfiguration()
         } catch {
@@ -723,6 +745,24 @@ enum Torch {
         }
         device.torchMode = mode
         device.unlockForConfiguration()
+        lit = on ? device : nil
+    }
+
+    /// The back camera VisionKit runs on: the combined camera that switches
+    /// lenses for close-ups, where the phone has one, and the single wide
+    /// camera on a phone that has nothing else. Most-capable first, because
+    /// a phone with three lenses also has a two-lens combination, and the
+    /// scanner takes the fullest one.
+    static func scannerCamera() -> AVCaptureDevice? {
+        let preferred: [AVCaptureDevice.DeviceType] = [
+            .builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera,
+        ]
+        for type in preferred {
+            if let device = AVCaptureDevice.default(type, for: .video, position: .back) {
+                return device
+            }
+        }
+        return nil
     }
 }
 
