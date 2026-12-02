@@ -44,6 +44,7 @@ public struct Corrections {
         case splitNeedsKnownBalance
         case alreadyOpened
         case alreadyFrozen
+        case unknownLocation(String)
 
         public var description: String {
             switch self {
@@ -90,6 +91,9 @@ public struct Corrections {
                 return "it is already marked frozen. Everything in a lot shares " +
                        "one state (ADR 007), so there is no unfrozen part to " +
                        "split off"
+            case .unknownLocation(let value):
+                return "'\(value)' is not a place food is kept: expected fridge, " +
+                       "freezer or cupboard"
             }
         }
     }
@@ -295,7 +299,8 @@ public struct Corrections {
     }
 
     /// Records that the lot, or `quantity` of it, went into the freezer.
-    /// Splits exactly as `markOpened` does, and returns the lot now frozen.
+    /// Splits exactly as `markOpened` does, and returns the lot now frozen —
+    /// which is now also kept in the freezer (ADR 012).
     @discardableResult
     public func markFrozen(
         lotId: Int64, quantity: Double? = nil, deviceId: String = "cli"
@@ -315,9 +320,60 @@ public struct Corrections {
     }
 
     /// Undoes "frozen" that was tapped by mistake, for the whole lot.
+    ///
+    /// The lot also leaves the freezer, since a lot that is not frozen
+    /// cannot be in it (see `setStoredIn`). It goes where it would be
+    /// recommended now — an opened jar that keeps until opened to the fridge,
+    /// a sealed one to the cupboard — because where it was before it was
+    /// frozen was never recorded, and inventing that would be a guess.
     public func clearFrozen(lotId: Int64) throws {
+        guard let lot = try db.query("""
+            SELECT l.is_opened, p.shelf_life_class
+              FROM lot l JOIN product p ON p.id = l.product_id
+             WHERE l.id = ?
+            """, [.int(lotId)]
+        ).first else {
+            throw Invalid.noSuchLot(lotId)
+        }
+        let place = LocationRecommendation.recommended(
+            shelfLifeClass: lot.string("shelf_life_class"),
+            isOpened: lot.int("is_opened") == 1,
+            isFrozen: false
+        ).location
+        try db.run("UPDATE lot SET is_frozen = 0, stored_in = ? WHERE id = ?",
+                   [.text(place.rawValue), .int(lotId)])
+    }
+
+    // MARK: - Where it is kept
+
+    /// Records that the whole lot is now kept in `location` (ADR 012).
+    ///
+    /// A correction rather than an event: nothing about how much food there
+    /// is changes, so nothing is written to the ledger. Moving part of a lot
+    /// is not offered — a lot is one place, the same way it is one open
+    /// state (ADR 007), and "two of the ten cans are in the fridge" would
+    /// need a split this does not make.
+    ///
+    /// The freezer is the one place that is also a state. Freezing changes
+    /// how long food keeps (ADR 001), so moving a lot into the freezer marks
+    /// it frozen, and moving it anywhere else marks it not frozen: a lot can
+    /// never be "in the freezer" while its date is worked out as if it were
+    /// in the fridge, or the reverse. Thawed food has its own, shorter shelf
+    /// life, and there is still no state for it (ADR 011) — so a lot taken
+    /// out of the freezer is simply not frozen again, and dated as such.
+    ///
+    /// The person has just said where the lot is, so an is_frozen that was
+    /// NULL ("nobody said") becomes a known 0 or 1 here, the same way
+    /// undoing "opened" records sealed rather than unknown.
+    public func setStoredIn(lotId: Int64, location: String) throws {
+        guard let place = StorageLocation(rawValue: location) else {
+            throw Invalid.unknownLocation(location)
+        }
         try requireLot(lotId)
-        try db.run("UPDATE lot SET is_frozen = 0 WHERE id = ?", [.int(lotId)])
+        // One statement, so the place and the frozen flag change together or
+        // not at all.
+        try db.run("UPDATE lot SET stored_in = ?, is_frozen = ? WHERE id = ?",
+                   [.text(place.rawValue), .int(place == .freezer ? 1 : 0), .int(lotId)])
     }
 
     private func change(
@@ -326,7 +382,7 @@ public struct Corrections {
         if let quantity, quantity <= 0 { throw Invalid.quantityNotPositive }
 
         guard let lot = try db.query("""
-            SELECT l.product_id, l.is_opened, l.is_frozen, p.base_unit,
+            SELECT l.product_id, l.is_opened, l.is_frozen, p.base_unit, p.shelf_life_class,
                    b.balance, b.unknown_events
               FROM lot l
               JOIN product p       ON p.id = l.product_id
@@ -369,25 +425,43 @@ public struct Corrections {
         // vanished — and both would be lies the ledger then sums forever.
         return try db.transaction {
             // The new lot is a copy of the old one: the same purchase, the
-            // same label, the same packaging. Only its state differs, and
-            // that is applied below by exactly the statement that changes a
-            // whole lot, so the two paths cannot disagree about what
-            // "opened" means. Notes stay with the original, and needs_review
-            // starts clear, because this lot's amount is known by
-            // construction: the transfer below states it.
+            // same label, the same packaging, the same place. Only its state
+            // differs, and that is applied below by exactly the statement
+            // that changes a whole lot, so the two paths cannot disagree
+            // about what "opened" means. Notes stay with the original, and
+            // needs_review starts clear, because this lot's amount is known
+            // by construction: the transfer below states it.
             let newLot = try db.run("""
                 INSERT INTO lot
                     (product_id, acquired_on, expires_on, expiry_kind, expires_on_precision,
                      is_opened, opened_on, is_frozen, container_type, units_per_container,
-                     size_per_unit, measured_piece_weight_g)
+                     size_per_unit, measured_piece_weight_g, stored_in)
                 SELECT product_id, acquired_on, expires_on, expiry_kind, expires_on_precision,
                        is_opened, opened_on, is_frozen, container_type, units_per_container,
-                       size_per_unit, measured_piece_weight_g
+                       size_per_unit, measured_piece_weight_g, stored_in
                   FROM lot WHERE id = ?
                 """,
                 [.int(lotId)]
             )
             try apply(state, to: newLot)
+
+            // Where the part split off goes (ADR 012). Frozen, it went into
+            // the freezer — `apply` has already moved it there. Opened, a
+            // jar that keeps until opened has stopped keeping in the
+            // cupboard, so it goes in the fridge; that is the one case where
+            // opening something changes where it belongs. Anything else
+            // stays where the rest of the lot is. A frozen lot opened stays
+            // in the freezer: the place can never disagree with the state.
+            //
+            // Only the new lot moves. Opening a whole lot leaves it where the
+            // person put it, because they chose that place and have not said
+            // it changed; a lot split off has no place of its own until now.
+            if case .opened = state,
+               lot.int("is_frozen") != 1,
+               lot.string("shelf_life_class") == "stable_until_opened" {
+                try db.run("UPDATE lot SET stored_in = ? WHERE id = ?",
+                           [.text(StorageLocation.fridge.rawValue), .int(newLot)])
+            }
 
             // The pair sums to zero, so the food in the house is unchanged,
             // and each lot's balance is still nothing but the sum of its own
@@ -420,13 +494,18 @@ public struct Corrections {
     /// Opening leaves the frozen flag alone and freezing leaves the open one
     /// alone. A frozen bag that is opened is still frozen, and v_lot_expiry's
     /// order — frozen before opened — already says which of the two governs.
+    ///
+    /// Freezing also puts the lot in the freezer, in the same statement, for
+    /// the reason `setStoredIn` gives: the place and the frozen state are one
+    /// fact and are never written apart.
     private func apply(_ state: NewState, to lotId: Int64) throws {
         switch state {
         case .opened(let day):
             try db.run("UPDATE lot SET is_opened = 1, opened_on = ? WHERE id = ?",
                        [.text(day), .int(lotId)])
         case .frozen:
-            try db.run("UPDATE lot SET is_frozen = 1 WHERE id = ?", [.int(lotId)])
+            try db.run("UPDATE lot SET is_frozen = 1, stored_in = ? WHERE id = ?",
+                       [.text(StorageLocation.freezer.rawValue), .int(lotId)])
         }
     }
 

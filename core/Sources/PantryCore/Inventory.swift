@@ -34,6 +34,57 @@ public struct InventoryItem: Sendable, Identifiable {
     public let expirySource: String?
     public let shelfLifeClass: String?
 
+    /// The kind of date on the label — use_by, best_before or sell_by — or
+    /// NULL when there is no label date. Carried on the row because a badge
+    /// needs it: a past use-by and a past best-before are different news
+    /// (ADR 001), and the list should not need a second read to tell them
+    /// apart.
+    public let expiryKind: String?
+
+    /// Where the lot is kept: fridge, freezer or cupboard (ADR 012). NULL
+    /// only for a lot written by a build older than migration 006 — read it
+    /// as "not recorded", never as the cupboard. `location` is the typed
+    /// form.
+    public let storedIn: String?
+
+    /// Optional booleans, because the schema's are: NULL is "nobody said",
+    /// which is not the same claim as "no" (seed row 11 might have been
+    /// fresh or frozen, and for a while nobody knew).
+    public let isOpened: Bool?
+    public let isFrozen: Bool?
+
+    /// `storedIn` as a place, or nil when none is recorded.
+    public var location: StorageLocation? {
+        storedIn.flatMap(StorageLocation.init(rawValue:))
+    }
+
+    /// Public so the app's tests and previews can build an item without a
+    /// database, as with ExpiryItem. The four newest fields default to nil
+    /// and sit last, so a call written before they existed still compiles.
+    public init(
+        lotId: Int64, productId: Int64, name: String, brand: String?, baseUnit: String?,
+        balance: Double?, unknownEvents: Int, capturedTotal: Double?,
+        effectiveDate: String?, expirySource: String?, shelfLifeClass: String?,
+        expiryKind: String? = nil, storedIn: String? = nil,
+        isOpened: Bool? = nil, isFrozen: Bool? = nil
+    ) {
+        self.lotId = lotId
+        self.productId = productId
+        self.name = name
+        self.brand = brand
+        self.baseUnit = baseUnit
+        self.balance = balance
+        self.unknownEvents = unknownEvents
+        self.capturedTotal = capturedTotal
+        self.effectiveDate = effectiveDate
+        self.expirySource = expirySource
+        self.shelfLifeClass = shelfLifeClass
+        self.expiryKind = expiryKind
+        self.storedIn = storedIn
+        self.isOpened = isOpened
+        self.isFrozen = isFrozen
+    }
+
     /// How much of the lot is left, 0...1, or NULL when either end of the
     /// division is unknown.
     ///
@@ -94,15 +145,17 @@ public struct LotDetail: Sendable, Identifiable {
     /// Only a date somebody read off the label (ADR 001). What the app worked
     /// out is `item.effectiveDate`, with its provenance in `item.expirySource`.
     public let expiresOn: String?
-    public let expiryKind: String?
     public let expiresOnPrecision: String?
-
-    /// Optional booleans, because the schema's are: NULL is "nobody said",
-    /// which is not the same claim as "no" (seed row 11 might have been
-    /// fresh or frozen, and for a while nobody knew).
-    public let isOpened: Bool?
     public let openedOn: String?
-    public let isFrozen: Bool?
+
+    // The lot's state lives on the row now, because the list needs it too —
+    // a tile's badge reads the kind of date, a filter reads the place. These
+    // read through to it rather than holding a second copy, so the page and
+    // the list cannot disagree about whether a lot is opened.
+    public var expiryKind: String? { item.expiryKind }
+    public var isOpened: Bool? { item.isOpened }
+    public var isFrozen: Bool? { item.isFrozen }
+    public var storedIn: String? { item.storedIn }
 
     public let unitsPerContainer: Int?
     public let sizePerUnit: Double?
@@ -162,7 +215,8 @@ public struct Inventory {
     private static let itemQuery = """
         SELECT b.lot_id, b.product_id, p.canonical_name, p.brand, p.base_unit,
                p.shelf_life_class, b.balance, b.unknown_events,
-               x.effective_date, x.expiry_source,
+               x.effective_date, x.expiry_source, x.expiry_kind,
+               l.stored_in, l.is_opened, l.is_frozen,
                (SELECT SUM(e.delta_base_unit)
                   FROM pantry_event e
                  WHERE e.lot_id = b.lot_id
@@ -171,6 +225,7 @@ public struct Inventory {
                ) AS captured_total
           FROM v_lot_balance b
           JOIN product p            ON p.id = b.product_id
+          JOIN lot l                ON l.id = b.lot_id
           LEFT JOIN v_lot_expiry x  ON x.lot_id = b.lot_id
         """
 
@@ -183,8 +238,8 @@ public struct Inventory {
             .first.map(Self.item) else { return nil }
 
         guard let lot = try db.query("""
-            SELECT acquired_on, expires_on, expiry_kind, expires_on_precision,
-                   is_opened, opened_on, is_frozen, units_per_container, size_per_unit
+            SELECT acquired_on, expires_on, expires_on_precision, opened_on,
+                   units_per_container, size_per_unit
               FROM lot WHERE id = ?
             """, [.int(lotId)]).first else { return nil }
 
@@ -221,13 +276,8 @@ public struct Inventory {
             item: item,
             acquiredOn: lot.string("acquired_on") ?? "",
             expiresOn: lot.string("expires_on"),
-            expiryKind: lot.string("expiry_kind"),
             expiresOnPrecision: lot.string("expires_on_precision"),
-            // Not `== 1`, which would turn NULL into false — "nobody said"
-            // into "no". map keeps the NULL a NULL.
-            isOpened: lot.int("is_opened").map { $0 != 0 },
             openedOn: lot.string("opened_on"),
-            isFrozen: lot.int("is_frozen").map { $0 != 0 },
             unitsPerContainer: lot.int("units_per_container").map { Int($0) },
             // NUMERIC affinity hands a whole number back as an integer;
             // double() accepts both.
@@ -286,7 +336,13 @@ public struct Inventory {
             capturedTotal: row.double("captured_total"),
             effectiveDate: row.string("effective_date"),
             expirySource: row.string("expiry_source"),
-            shelfLifeClass: row.string("shelf_life_class")
+            shelfLifeClass: row.string("shelf_life_class"),
+            expiryKind: row.string("expiry_kind"),
+            storedIn: row.string("stored_in"),
+            // Not `== 1`, which would turn NULL into false — "nobody said"
+            // into "no". map keeps the NULL a NULL.
+            isOpened: row.int("is_opened").map { $0 != 0 },
+            isFrozen: row.int("is_frozen").map { $0 != 0 }
         )
     }
 }

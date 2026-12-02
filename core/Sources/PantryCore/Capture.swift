@@ -48,8 +48,19 @@ public struct CaptureRequest: Sendable {
     public var unitsPerContainer: Int?
     public var sizePerUnit: Double?
 
+    /// Where the lot is going: fridge, freezer or cupboard (ADR 012).
+    ///
+    /// The add form asks, with a recommendation preselected, and sends what
+    /// the person settled on. Nil means nobody chose — the CLI, an older
+    /// caller — and capture stores the recommendation for the product's
+    /// class instead, so a lot written by this build is never without a
+    /// place. Choosing the freezer also records the lot as frozen, because
+    /// the place and the frozen state are one fact (see `Corrections`).
+    public var storedIn: String?         // fridge | freezer | cupboard
+
     /// Every new parameter defaults to nil and sits after the old ones, so
-    /// every call written before barcodes existed compiles unchanged.
+    /// every call written before barcodes — or storage locations — existed
+    /// compiles unchanged.
     public init(
         verbatim: String,
         name: String,
@@ -68,7 +79,8 @@ public struct CaptureRequest: Sendable {
         lookupStatus: String? = nil,
         lookupPayload: String? = nil,
         unitsPerContainer: Int? = nil,
-        sizePerUnit: Double? = nil
+        sizePerUnit: Double? = nil,
+        storedIn: String? = nil
     ) {
         self.verbatim = verbatim
         self.name = name
@@ -88,6 +100,7 @@ public struct CaptureRequest: Sendable {
         self.lookupPayload = lookupPayload
         self.unitsPerContainer = unitsPerContainer
         self.sizePerUnit = sizePerUnit
+        self.storedIn = storedIn
     }
 }
 
@@ -152,6 +165,7 @@ public struct Capture {
         case lookupWithoutBarcode
         case unknownLookupStatus(String)
         case lookupPayloadNotJSON
+        case unknownLocation(String)
 
         public var description: String {
             switch self {
@@ -170,6 +184,9 @@ public struct Capture {
             case .lookupPayloadNotJSON:
                 return "the lookup payload is not valid JSON — pass the response " +
                        "exactly as it arrived, or leave it out"
+            case .unknownLocation(let value):
+                return "'\(value)' is not a place food is kept: expected fridge, " +
+                       "freezer or cupboard"
             }
         }
     }
@@ -208,6 +225,11 @@ public struct Capture {
             let valid = try db.query("SELECT json_valid(?) AS ok", [.text(payload)])
                 .first?.int("ok") == 1
             if !valid { throw Invalid.lookupPayloadNotJSON }
+        }
+        // The schema's CHECK would refuse it too, but halfway through the
+        // transaction and in SQLite's words rather than ours.
+        if let place = request.storedIn, StorageLocation(rawValue: place) == nil {
+            throw Invalid.unknownLocation(place)
         }
 
         let now = Timestamp.instant()
@@ -354,15 +376,38 @@ public struct Capture {
                 )
             }
 
+            // Where it is going (ADR 012). The person's choice if there was
+            // one; otherwise what the add form would have recommended. The
+            // class is read back from the product rather than taken from the
+            // request, because a reused product keeps its own class — the
+            // lot will be judged by the class it actually has. A new lot is
+            // sealed and not frozen, so those go in as false.
+            let place: StorageLocation
+            if let chosen = request.storedIn.flatMap(StorageLocation.init(rawValue:)) {
+                place = chosen
+            } else {
+                let shelfLifeClass = try db.query(
+                    "SELECT shelf_life_class FROM product WHERE id = ?", [.int(productId)]
+                ).first?.string("shelf_life_class")
+                place = LocationRecommendation.recommended(
+                    shelfLifeClass: shelfLifeClass, isOpened: false, isFrozen: false
+                ).location
+            }
+
             // 3. The lot. Note what is absent: no quantity column. Quantity is
             //    the sum of the ledger (ADR 003), so it cannot be written here
             //    even by accident. Packaging shape is not quantity, so it is.
+            //
+            //    is_frozen follows the place. Food put straight into the
+            //    freezer is frozen from the day it was bought, and its date
+            //    is worked out from the frozen shelf life — a lot in the
+            //    freezer with a fridge's three days would be the wrong date.
             let lotId = try db.run("""
                 INSERT INTO lot
                     (product_id, acquired_on, expires_on, expiry_kind,
                      expires_on_precision, is_opened, is_frozen, container_type,
-                     units_per_container, size_per_unit, needs_review)
-                VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
+                     units_per_container, size_per_unit, needs_review, stored_in)
+                VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     .int(productId),
@@ -372,10 +417,12 @@ public struct Capture {
                     request.expiresOn == nil
                         ? .null
                         : .text(request.expiryPrecision ?? "day"),
+                    .int(place == .freezer ? 1 : 0),
                     request.containerType.map { SQLValue.text($0) } ?? .null,
                     request.unitsPerContainer.map { SQLValue.int(Int64($0)) } ?? .null,
                     request.sizePerUnit.map { SQLValue.double($0) } ?? .null,
                     .int(request.quantity == nil ? 1 : 0),
+                    .text(place.rawValue),
                 ]
             )
 

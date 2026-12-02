@@ -40,18 +40,54 @@ public enum StarterData {
             }
         }
 
+        // One transaction: eleven products, their lots, the opening ledger
+        // entries, the raw captures and the recipes either all arrive or none
+        // do. A half-imported pantry would be worse than an empty one.
+        let sql = try script()
+        try db.transaction {
+            try db.executeScript(sql)
+            try placeUnplacedLots(in: db)
+        }
+    }
+
+    /// The starter file's SQL, as bundled.
+    ///
+    /// Internal rather than private so a test can load the file into a
+    /// database from before migration 006 — the state the owner's phone was
+    /// in — and check what the migration does to it.
+    static func script() throws -> String {
         guard let url = Bundle.module.url(
             forResource: "starter_pantry", withExtension: "sql", subdirectory: "StarterData"
         ) else {
             throw Failure.notBundled
         }
+        return try String(contentsOf: url, encoding: .utf8)
+    }
 
-        // One transaction: eleven products, their lots, the opening ledger
-        // entries, the raw captures and the recipes either all arrive or none
-        // do. A half-imported pantry would be worse than an empty one.
-        let sql = try String(contentsOf: url, encoding: .utf8)
-        try db.transaction {
-            try db.executeScript(sql)
+    /// Gives every imported lot the place capture would have recommended for
+    /// it (ADR 012).
+    ///
+    /// The file itself says nothing about where anything is kept, and that is
+    /// deliberate: the notebook it was transcribed from never recorded it,
+    /// and the file describes the notebook. So the place is worked out here,
+    /// by the same rule capture uses when nobody chooses, rather than written
+    /// into the file as if somebody had. It also keeps the file loadable into
+    /// a database from before migration 006, which the tests rely on.
+    private static func placeUnplacedLots(in db: Database) throws {
+        let lots = try db.query("""
+            SELECT l.id, l.is_opened, l.is_frozen, p.shelf_life_class
+              FROM lot l JOIN product p ON p.id = l.product_id
+             WHERE l.stored_in IS NULL
+            """)
+        for lot in lots {
+            guard let id = lot.int("id") else { continue }
+            let place = LocationRecommendation.recommended(
+                shelfLifeClass: lot.string("shelf_life_class"),
+                isOpened: lot.int("is_opened") == 1,
+                isFrozen: lot.int("is_frozen") == 1
+            ).location
+            try db.run("UPDATE lot SET stored_in = ? WHERE id = ?",
+                       [.text(place.rawValue), .int(id)])
         }
     }
 }
