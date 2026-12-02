@@ -111,7 +111,9 @@ barcode or by hand, be reminded before it expires, see what is cookable,
 record eating it, and put right anything that was recorded wrongly — all
 offline, on the device. It is drawn in iOS 26's Liquid Glass, follows the
 phone's light or dark setting, and asks where each item is kept so the
-pantry can be browsed by fridge, freezer or cupboard.
+pantry can be browsed by fridge, freezer or cupboard. The summary cards are
+kept to a headline and their items; the detail is one tap away, on each
+item's and each recipe's own page.
 
 The one thing that reaches the network is a scan: its barcode is looked up on
 Open Food Facts and the answer shown on a review form before anything is saved,
