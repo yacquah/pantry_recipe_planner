@@ -22,6 +22,9 @@ struct ScanFlow: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    /// The phone's own light or dark, for the chrome that follows it. The
+    /// chrome over the camera is always dark (see `topBar`).
+    @Environment(\.colorScheme) private var colorScheme
 
     /// Where codes come from.
     enum Input: Equatable {
@@ -212,7 +215,7 @@ struct ScanFlow: View {
                 Spacer()
                 VStack(spacing: 12) {
                     if typing {
-                        entryCard(canReturnToCamera: true)
+                        entryCard(canReturnToCamera: true, overCamera: true)
                     } else {
                         if invalidCode {
                             // A misread from the camera. Rare — VisionKit
@@ -221,7 +224,7 @@ struct ScanFlow: View {
                             invalidMessage
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
-                                .background(.regularMaterial, in: .capsule)
+                                .glassEffect(.regular, in: .capsule)
                         }
                         Button {
                             // The camera pauses while the field is open, so
@@ -231,13 +234,18 @@ struct ScanFlow: View {
                             fieldFocused = true
                         } label: {
                             Label("Type the number instead", systemImage: "keyboard")
+                                .font(.body.weight(.semibold))
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.black.opacity(0.6))
+                        .buttonStyle(.glass)
+                        .controlSize(.large)
                         .accessibilityIdentifier("type-number")
                     }
                 }
                 .padding()
+                // Dark glass over the camera, whatever the phone's setting:
+                // a picture of a kitchen is no lighter in light mode, and
+                // white labels on dark glass read over any of it.
+                .environment(\.colorScheme, .dark)
             }
         }
     }
@@ -246,22 +254,22 @@ struct ScanFlow: View {
         VStack(spacing: 16) {
             topBar(onDark: false)
             Spacer()
-            Image(systemName: "number")
-                .font(.system(size: 44))
-                .foregroundStyle(.tint)
+            IconTile(symbol: "barcode", tint: .accentColor, size: 72)
             Text("Type the barcode number")
                 .font(.title2.weight(.semibold))
+                .fontDesign(.rounded)
             Text(note(for: reason))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal)
-            entryCard(canReturnToCamera: reason == .chosen && DataScannerViewController.isSupported)
+            entryCard(canReturnToCamera: reason == .chosen && DataScannerViewController.isSupported,
+                      overCamera: false)
                 .padding(.horizontal)
             Spacer()
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemGroupedBackground))
+        .background(Theme.screenBackground)
         .overlay { statusOverlay }
         .onAppear { fieldFocused = true }
     }
@@ -280,46 +288,63 @@ struct ScanFlow: View {
 
     /// Close on the left, the running count in the middle, the torch on the
     /// right — the three things worth knowing at a glance mid-scan.
+    ///
+    /// Three pieces of glass in one container, floating over whatever is
+    /// underneath. Over the camera they are forced dark (`onDark`): Liquid
+    /// Glass takes its look from what is behind it, and a live picture
+    /// changes every frame, so a fixed dark pane keeps the white symbols
+    /// readable whatever the camera is pointed at.
     private func topBar(onDark: Bool) -> some View {
-        HStack {
-            closeButton
+        GlassEffectContainer(spacing: 12) {
+            HStack {
+                closeButton
 
-            Spacer()
+                Spacer()
 
-            if !session.isEmpty {
-                Text("\(session.count) saved")
+                if !session.isEmpty {
+                    Label {
+                        Text("\(session.count) saved")
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.tint)
+                    }
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(.thinMaterial, in: .capsule)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .glassEffect(.regular, in: .capsule)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(session.count) saved")
                     .accessibilityIdentifier("saved-count")
-            }
-
-            Spacer()
-
-            if case .camera = input, Torch.isAvailable, !typing {
-                Button {
-                    setTorch(!torchOn)
-                } label: {
-                    Image(systemName: torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
-                        .frame(width: 44, height: 44)
                 }
-                .accessibilityLabel(torchOn ? "Turn flashlight off" : "Turn flashlight on")
-            } else {
-                // Keeps the count centred when there is no torch to show.
-                Color.clear.frame(width: 44, height: 44)
+
+                Spacer()
+
+                if case .camera = input, Torch.isAvailable, !typing {
+                    Button {
+                        setTorch(!torchOn)
+                    } label: {
+                        Image(systemName: torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    // Lit glass while the light is on, so its state shows
+                    // from across the kitchen and not only in the symbol.
+                    .glassEffect(torchOn ? .regular.tint(.yellow.opacity(0.6)).interactive()
+                                         : .regular.interactive(),
+                                 in: .circle)
+                    .accessibilityLabel(torchOn ? "Turn flashlight off" : "Turn flashlight on")
+                } else {
+                    // Keeps the count centred when there is no torch to show.
+                    Color.clear.frame(width: 44, height: 44)
+                }
             }
         }
-        .foregroundStyle(onDark ? .white : .primary)
+        .foregroundStyle(.primary)
         .padding(.horizontal)
-        .background {
-            if onDark {
-                LinearGradient(colors: [.black.opacity(0.5), .clear],
-                               startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea()
-            }
-        }
+        .environment(\.colorScheme, onDark ? .dark : colorScheme)
     }
 
     private var closeButton: some View {
@@ -329,7 +354,10 @@ struct ScanFlow: View {
             Image(systemName: "xmark")
                 .font(.body.weight(.semibold))
                 .frame(width: 44, height: 44)
+                .contentShape(.circle)
         }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel("Close")
         .accessibilityIdentifier("close-scan")
     }
@@ -339,19 +367,26 @@ struct ScanFlow: View {
     private var statusOverlay: some View {
         VStack {
             if let toast {
-                Label(toast, systemImage: "checkmark.circle.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.regularMaterial, in: .capsule)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .padding(.top, 64)
+                Label {
+                    Text(toast)
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.tint)
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .glassEffect(.regular, in: .capsule)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .padding(.top, 64)
             }
             Spacer()
             if case .lookingUp = phase, input == .camera, !typing {
                 ProgressView("Looking up…")
                     .padding(20)
-                    .background(.regularMaterial, in: .rect(cornerRadius: 16))
+                    .glassEffect(.regular, in: .rect(cornerRadius: Theme.Radius.card,
+                                                     style: .continuous))
+                    .environment(\.colorScheme, .dark)
             }
             Spacer()
         }
@@ -365,21 +400,32 @@ struct ScanFlow: View {
     /// with the symbology unknown — a person typing digits cannot say which
     /// pattern of bars they came from, and `Barcode.normalize` is built to
     /// work without it.
-    private func entryCard(canReturnToCamera: Bool) -> some View {
+    ///
+    /// Glass when it floats over the camera; a solid card on the plain
+    /// screen, where glass over grey would only look grey (see `GlassCard`).
+    private func entryCard(canReturnToCamera: Bool, overCamera: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 10) {
                 TextField("Barcode number", text: $typed)
                     .keyboardType(.numberPad)
                     .font(.title3.monospacedDigit())
                     .focused($fieldFocused)
                     .accessibilityIdentifier("barcode-field")
                     .onChange(of: typed) { invalidCode = false }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 48)
+                    .background(Color(uiColor: .tertiarySystemFill),
+                                in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
 
                 if case .lookingUp = phase {
-                    ProgressView().accessibilityLabel("Looking up…")
+                    ProgressView()
+                        .frame(width: 44, height: 44)
+                        .accessibilityLabel("Looking up…")
                 } else {
                     Button("Look up") { lookUp(typed, symbology: .unknown, fromCamera: false) }
-                        .buttonStyle(.borderedProminent)
+                        .font(.body.weight(.semibold))
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.large)
                         .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
                         .accessibilityIdentifier("look-up")
                 }
@@ -390,12 +436,21 @@ struct ScanFlow: View {
             }
 
             if canReturnToCamera {
-                Button("Use the camera") { useCamera() }
-                    .font(.subheadline)
+                Button {
+                    useCamera()
+                } label: {
+                    Label("Use the camera", systemImage: "camera")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.glass)
             }
         }
-        .padding()
-        .background(.regularMaterial, in: .rect(cornerRadius: 16))
+        .padding(16)
+        // One or the other, never both: `.identity` is glass switched off.
+        .background(overCamera ? Color.clear : Theme.cardBackground,
+                    in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+        .glassEffect(overCamera ? .regular : .identity,
+                     in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
     }
 
     private var invalidMessage: some View {
@@ -837,31 +892,51 @@ private struct CameraExplainer: View {
     var body: some View {
         VStack(spacing: 20) {
             Spacer()
-            Image(systemName: "barcode.viewfinder")
-                .font(.system(size: 56))
-                .foregroundStyle(.tint)
-            Text("Scan with the camera")
-                .font(.title2.weight(.semibold))
-            Text("Pantry reads the barcode on food you're adding. Only the "
-                 + "barcode number leaves the phone, to look the product up "
-                 + "on Open Food Facts.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-            Text("iOS will ask next, and only asks once.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button {
-                onContinue()
-            } label: {
-                Text("Continue").frame(maxWidth: .infinity)
+            IconTile(symbol: "barcode.viewfinder", tint: .accentColor, size: 96)
+            VStack(spacing: 8) {
+                Text("Scan with the camera")
+                    .font(.title2.weight(.bold))
+                    .fontDesign(.rounded)
+                Text("Pantry reads the barcode on food you're adding.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            Button("Not now", action: onNotNow)
+            // The two things worth knowing before saying yes, as facts on a
+            // card rather than a paragraph: what leaves the phone, and that
+            // the question is asked only once.
+            VStack(alignment: .leading, spacing: 12) {
+                PromptPoint(symbol: "network",
+                            text: "Only the barcode number leaves the phone, to look "
+                                + "the product up on Open Food Facts.")
+                Divider()
+                PromptPoint(symbol: "hand.raised",
+                            text: "iOS will ask next, and only asks once.")
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardBackground()
+            Spacer()
+            VStack(spacing: 10) {
+                Button(action: onContinue) {
+                    Text("Continue")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                Button(action: onNotNow) {
+                    Text("Not now")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+            }
         }
         .padding(24)
         .padding(.top, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.screenBackground)
     }
 }
 
@@ -873,28 +948,58 @@ private struct CameraDenied: View {
     var body: some View {
         VStack(spacing: 20) {
             Spacer()
-            Image(systemName: "video.slash")
-                .font(.system(size: 52))
-                .foregroundStyle(.secondary)
-            Text("Camera access is off")
-                .font(.title2.weight(.semibold))
-            Text("Turn on Camera for Pantry in Settings to scan, or type the "
-                 + "digits printed under the bars.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button {
-                onOpenSettings()
-            } label: {
-                Text("Open Settings").frame(maxWidth: .infinity)
+            // Grey, not red: nothing is broken, a setting is off.
+            IconTile(symbol: "video.slash", tint: Color(uiColor: .systemGray), size: 96)
+            VStack(spacing: 8) {
+                Text("Camera access is off")
+                    .font(.title2.weight(.bold))
+                    .fontDesign(.rounded)
+                Text("Turn on Camera for Pantry in Settings to scan, or type the "
+                     + "digits printed under the bars.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            Button("Type the number instead", action: onType)
+            Spacer()
+            VStack(spacing: 10) {
+                Button(action: onOpenSettings) {
+                    Text("Open Settings")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                Button(action: onType) {
+                    Label("Type the number instead", systemImage: "keyboard")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.large)
                 .accessibilityIdentifier("type-number")
+            }
         }
         .padding(24)
         .padding(.top, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.screenBackground)
+    }
+}
+
+/// One fact on the camera explainer's card.
+private struct PromptPoint: View {
+    let symbol: String
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: symbol)
+                .foregroundStyle(.tint)
+                .frame(width: 22)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -903,8 +1008,9 @@ private struct CameraDenied: View {
 /// What went in during this session.
 ///
 /// Shown rather than skipped because a run of quick saves is exactly when
-/// one goes wrong unnoticed — the wrong size, the same box twice. Every row
-/// is already saved; this is for catching a mistake, not for confirming.
+/// one goes wrong unnoticed — the wrong size, the same box twice, the fridge
+/// food filed in the cupboard. Every row is already saved; this is for
+/// catching a mistake, not for confirming.
 private struct SessionSummary: View {
     let entries: [SessionEntry]
     let onDone: () -> Void
@@ -913,14 +1019,24 @@ private struct SessionSummary: View {
         NavigationStack {
             List {
                 Section {
+                    SummaryCard(label: "This session", headline: headline,
+                                tint: .accentColor, symbol: "checkmark") {
+                        Text("Each one landed in your pantry as it was saved.")
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                }
+
+                Section {
                     ForEach(entries) { entry in
-                        LabeledContent(entry.name, value: entry.amount ?? "unknown")
+                        SessionRow(entry: entry)
                     }
                 } footer: {
                     Text("Everything here is already in your pantry. To change "
                          + "an amount, recount it from the Pantry tab.")
                 }
             }
+            .listSectionSpacing(12)
             .accessibilityIdentifier("session-summary")
             .navigationTitle("Saved this session")
             .navigationBarTitleDisplayMode(.inline)
@@ -931,5 +1047,40 @@ private struct SessionSummary: View {
                 }
             }
         }
+    }
+
+    private var headline: String {
+        entries.count == 1 ? "1 item saved" : "\(entries.count) items saved"
+    }
+}
+
+/// One saved item: what it is, where it went, and how much.
+private struct SessionRow: View {
+    let entry: SessionEntry
+
+    var body: some View {
+        HStack(spacing: 12) {
+            // From the name alone: the receipt does not carry the class or
+            // the unit, and the name is what picks most icons anyway.
+            IconTile(ItemIcon(name: entry.name, shelfLifeClass: nil, baseUnit: nil), size: 36)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(entry.name)
+                    .lineLimit(1)
+                Label(entry.place.label, systemImage: entry.place.symbol)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            // Unknown said as unknown, never as a zero (rule 3).
+            if let amount = entry.amount {
+                Text(amount)
+                    .monospacedDigit()
+            } else {
+                Text("unknown")
+                    .italic()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
