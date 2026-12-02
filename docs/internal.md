@@ -10,7 +10,7 @@ whoever is building the thing, not for someone browsing it.
 
 ## Where things stand
 
-Design is settled: the spec, eleven decision records and the schema are done.
+Design is settled: the spec, twelve decision records and the schema are done.
 The engine is complete. The app is three tabs and can both read and write.
 
 **The loop is closed** — food can be added, be reminded about, be cooked, and

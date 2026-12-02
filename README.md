@@ -133,6 +133,6 @@ Pantry/             The iOS app. SwiftUI over PantryCore as a local package
                     dependency — no logic of its own.
 ```
 
-The eleven decision records in `docs/decisions/` are the best guide to why
+The twelve decision records in `docs/decisions/` are the best guide to why
 anything is shaped the way it is. Each one carries the options that were
 rejected, so reversing a call stays cheap.

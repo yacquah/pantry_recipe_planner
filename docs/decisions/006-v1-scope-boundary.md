@@ -83,6 +83,9 @@ reasoning that stops ADR 004 asking for the weight of a tea bag.
   depends on it. Same word, two concepts — keep the one the maths needs and
   cut the one that is merely organisation.
 
+  *Superseded by ADR 012, which brings storage locations back: asked when an
+  item is added, with a recommendation preselected.*
+
 ### In v1, for the avoidance of doubt
 
 Barcode and manual capture; the event ledger; expiry with provenance and

@@ -106,6 +106,10 @@ waste events must carry a reason, and nothing else may. The same shape governs
 - **`lot.shelf_life_state`** — a generated column. Frozen outranks opened,
   because freezing suspends spoilage: an opened bag in the freezer behaves
   frozen, not opened.
+- **`lot.stored_in`** — fridge, freezer or cupboard (ADR 012). Asked at
+  capture with a recommendation preselected, and kept in step with
+  `is_frozen`: the freezer and frozen are one fact, because freezing changes
+  the shelf life. NULL only for a lot written before migration 006.
 
 ## The raw layer
 

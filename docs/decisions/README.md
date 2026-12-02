@@ -21,12 +21,13 @@ the **rejected options**: three months from now the useful question is never
 | 003 | [Food leaves via an append-only event ledger](003-consumption-event-ledger.md) | Accepted |
 | 004 | [The countable/measurable bridge, and where piece weights come from](004-countable-measurable-bridge.md) | Accepted |
 | 005 | [Local-first, with the ledger as its own outbox](005-local-first-sync.md) | Accepted |
-| 006 | [What v1 does not build](006-v1-scope-boundary.md) | Accepted |
+| 006 | [What v1 does not build](006-v1-scope-boundary.md) | Accepted; storage-location cut superseded by 012 |
 | 007 | [What a lot is, and when one splits](007-lot-granularity.md) | Accepted |
 | 008 | [v1 ships without a server; the backend is phase 2](008-no-server-in-v1.md) | Accepted |
 | 009 | [The schema changes by numbered migration, never by rebuild](009-schema-migrations.md) | Accepted |
 | 010 | [Barcode lookup: Open Food Facts proposes, the person decides](010-barcode-lookup.md) | Accepted |
 | 011 | [Correcting a fact is not recording an event](011-corrections.md) | Accepted |
+| 012 | [Where food is kept is asked, with a recommendation](012-where-food-is-kept.md) | Accepted |
 
 ## Candidates queued
 
