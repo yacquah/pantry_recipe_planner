@@ -146,6 +146,14 @@ struct ScanFlow: View {
             Button("Add another") { addAnother() }
             Button("Not this one", role: .cancel) { declineRepeat() }
         }
+        // The number field keeps its focus under the review sheet, and
+        // UIKit hands the keyboard back to it whenever a menu on the form
+        // closes — Keeps, How do you know — putting a number pad over the
+        // form for a field nobody can see. So it lets go while the form is
+        // up; saving, or Scan again, focus it again as before.
+        .onChange(of: reviewing.wrappedValue?.id) { _, shown in
+            if shown != nil { fieldFocused = false }
+        }
         .sensoryFeedback(.impact(weight: .medium), trigger: detections)
         .task(id: toast) {
             guard toast != nil else { return }
@@ -165,6 +173,9 @@ struct ScanFlow: View {
             lookupTask?.cancel()
             setTorch(false)
         }
+        // Green glass buttons and bar buttons, as on the review form (see
+        // AddTab for why this has to be said).
+        .tint(Color.accentColor)
     }
 
     // MARK: - Layers
@@ -1066,9 +1077,7 @@ private struct SessionRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.name)
                     .lineLimit(1)
-                Label(entry.place.label, systemImage: entry.place.symbol)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                PlaceCaption(place: entry.place)
             }
             Spacer(minLength: 8)
             // Unknown said as unknown, never as a zero (rule 3).

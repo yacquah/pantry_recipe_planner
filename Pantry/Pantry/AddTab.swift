@@ -48,6 +48,11 @@ struct AddTab: View {
                 ScanFlow(store: store)
             }
         }
+        // The accent, stated. Controls take it from the asset catalogue
+        // anyway, but iOS 26 draws bar buttons and glass buttons in the
+        // label colour unless a tint is set — and the mockups' Cancel,
+        // Scan again and Save & done are green.
+        .tint(Color.accentColor)
     }
 
     // MARK: The two ways in
@@ -211,9 +216,7 @@ private struct RecentRow: View {
                 Text(item.name)
                     .lineLimit(1)
                 if let place = item.location {
-                    Label(place.label, systemImage: place.symbol)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    PlaceCaption(place: place)
                 }
             }
             Spacer(minLength: 8)
@@ -224,6 +227,25 @@ private struct RecentRow: View {
         .padding(.vertical, 10)
         // One line to VoiceOver: "Milk, Fridge, 1000 ml".
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Where a lot went, small, under its name: "❄ Freezer".
+///
+/// An HStack rather than a `Label`, because a Label inside a List row is
+/// given the row's icon column — a wide gap, and the separator pushed in to
+/// line up with it. Shared with the scan receipt, which is a List.
+struct PlaceCaption: View {
+    let place: StorageLocation
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: place.symbol)
+                .accessibilityHidden(true)
+            Text(place.label)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 }
 
@@ -399,6 +421,7 @@ struct CaptureSheet: View {
                 Text(message)
             }
         }
+        .tint(Color.accentColor)   // see AddTab
     }
 
     /// Closes only once the item is really in the ledger. On failure the
@@ -678,6 +701,7 @@ private struct BarcodeReview: View {
                 if !form.isKnown && form.name.isEmpty { nameFocused = true }
             }
         }
+        .tint(Color.accentColor)   // see AddTab
     }
 
     // MARK: Full form — anything new
@@ -703,7 +727,12 @@ private struct BarcodeReview: View {
             }
             // Not sure yet is an unanswered question, so it is drawn in the
             // question colour, like every other thing the app can't answer.
-            .tint(form.shelfLifeClass == nil ? StatusTone.question.color : nil)
+            .tint(form.shelfLifeClass == nil ? StatusTone.question.color : Color.accentColor)
+            // A menu picker sets its colour once, when it is first drawn,
+            // and ignores a later change of tint — Perishable stayed purple.
+            // A new identity when the answer goes between unknown and known
+            // makes SwiftUI build a fresh picker, which takes the new colour.
+            .id(form.shelfLifeClass == nil)
             .accessibilityIdentifier("capture-keeps")
 
             storedInRow
@@ -893,10 +922,14 @@ private struct BarcodeReview: View {
                 }
                 Spacer()
                 if let total = form.totalText {
+                    // `Color.primary`, not `.primary`: a footer draws in the
+                    // secondary style, and the hierarchical `.primary` means
+                    // "the first level of whatever style is current" — grey
+                    // here. The answer should be as dark as the rows above.
                     Text("= \(total)")
                         .font(.headline)
                         .monospacedDigit()
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(Color.primary)
                 } else {
                     Text("Total unknown")
                         .italic()
