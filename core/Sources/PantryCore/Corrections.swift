@@ -150,11 +150,21 @@ public struct Corrections {
         }
 
         // Asked first so the refusal can name the product in the way, rather
-        // than surfacing as the unique index's own error. The index stays as
-        // the backstop — it is what actually guarantees this, check or not.
+        // than surfacing as the unique index's own error.
+        //
+        // Stricter than the index, on purpose. uq_product_identity compares
+        // exactly, so "indomie instant noodles" and "Indomie instant noodles"
+        // are two products to it — and that is how a phone ended up holding
+        // both, after a rename nobody meant as a second product. A person
+        // reads those as one name, so the check does too: capitals and stray
+        // spaces are ignored. (SQLite's lower() folds only A–Z; an accented
+        // letter still has to match exactly. Good enough for a check whose
+        // job is catching slips, with the index still behind it.)
         let clash = try db.query("""
             SELECT canonical_name, brand FROM product
-             WHERE canonical_name = ? AND brand_key = COALESCE(?, '') AND id <> ?
+             WHERE lower(trim(canonical_name)) = lower(?)
+               AND lower(trim(COALESCE(brand, ''))) = lower(COALESCE(?, ''))
+               AND id <> ?
             """,
             [.text(name), brand.map { SQLValue.text($0) } ?? .null, .int(id)]
         ).first
@@ -178,6 +188,29 @@ public struct Corrections {
             )
             try db.refreshProductReview(id)
         }
+    }
+
+    /// Other products already using this name under a different brand, or
+    /// none — described the same way a refusal would describe them.
+    ///
+    /// Not a clash: two brands of olive oil are two products, and the name is
+    /// the same because the food is. But "Clover honey" with no brand beside
+    /// "Clover Honey" by Good & Gather is far more often the same jar typed
+    /// twice. So this is asked, not enforced — a screen uses it to say "there
+    /// is already one of these; keep both?" before saving, and the person
+    /// decides. Capitals and spaces are ignored, as in `updateProduct`.
+    public func sameNameElsewhere(name: String, brand: String?, excluding id: Int64) throws -> [String] {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let brand = brand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return try db.query("""
+            SELECT canonical_name, brand FROM product
+             WHERE lower(trim(canonical_name)) = lower(?)
+               AND lower(trim(COALESCE(brand, ''))) <> lower(?)
+               AND id <> ?
+             ORDER BY id
+            """,
+            [.text(name), .text(brand), .int(id)]
+        ).map(Self.describe)
     }
 
     /// "'Honey' (Clover)", or "'Honey', with no brand" — enough to recognise

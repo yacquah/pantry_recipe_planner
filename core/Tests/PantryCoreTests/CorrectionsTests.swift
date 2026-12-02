@@ -125,6 +125,57 @@ struct CorrectionsTests {
         }
     }
 
+    /// Found on a real phone: "indomie instant noodles" was renamed in beside
+    /// "Indomie instant noodles", and the exact-match check let it through. A
+    /// person reads those as one name, so the check now does too.
+    @Test("a name that differs only in capitals or spaces is the same name")
+    func nameTakenIgnoringCase() throws {
+        try withCorrections { db, corrections, capture in
+            try self.capture(capture, "Clover Honey", brand: "Good & Gather")
+            let other = try self.capture(capture, "Syrup", brand: "Good & Gather")
+
+            #expect(throws: Corrections.Invalid.nameTaken(existing: "'Clover Honey' (Good & Gather)")) {
+                try corrections.updateProduct(
+                    id: other.productId, name: "clover honey", brand: " good & gather ",
+                    shelfLifeClass: "ambient_stable", baseUnit: "g")
+            }
+            #expect(try product(db, other.productId).string("canonical_name") == "Syrup")
+
+            // A product can still change its own capitals.
+            try corrections.updateProduct(
+                id: other.productId, name: "SYRUP", brand: "Good & Gather",
+                shelfLifeClass: "stable_until_opened", baseUnit: "g")
+            #expect(try product(db, other.productId).string("canonical_name") == "SYRUP")
+        }
+    }
+
+    /// Two brands of olive oil are two products, so a shared name is allowed
+    /// — but asked about, because it is usually the same food typed twice.
+    @Test("the same name under another brand, or none, is found for the 'keep both?' question")
+    func sameNameElsewhere() throws {
+        try withCorrections { _, corrections, capture in
+            let branded = try self.capture(capture, "Clover Honey", brand: "Good & Gather")
+            let plain = try self.capture(capture, "Jasmine rice")
+
+            // Renaming the rice to the honey's name, with no brand: the honey
+            // is found, described the way a refusal would describe it.
+            #expect(try corrections.sameNameElsewhere(
+                name: " clover HONEY", brand: nil, excluding: plain.productId)
+                == ["'Clover Honey' (Good & Gather)"])
+
+            // The same name AND brand is not a lookalike — it is a clash, and
+            // updateProduct refuses it. And nothing is its own lookalike.
+            #expect(try corrections.sameNameElsewhere(
+                name: "Clover Honey", brand: "good & gather", excluding: plain.productId).isEmpty)
+            #expect(try corrections.sameNameElsewhere(
+                name: "Clover Honey", brand: "Rowse", excluding: branded.productId).isEmpty)
+
+            // A name nobody else uses has nothing to ask about.
+            #expect(try corrections.sameNameElsewhere(
+                name: "Basmati", brand: nil, excluding: plain.productId).isEmpty)
+        }
+    }
+
     @Test("an empty name, an unknown class or unit, or an unknown product is refused")
     func refusals() throws {
         try withCorrections { db, corrections, capture in

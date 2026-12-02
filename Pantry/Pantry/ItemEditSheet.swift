@@ -24,6 +24,9 @@ struct ItemEditSheet: View {
     @State private var expiresOn: Date
     @State private var expiryKind: String
     @State private var refusal: String?
+    /// Products already using the new name under another brand, while the
+    /// "keep both?" question is up. Empty means no question.
+    @State private var lookalikes: [String] = []
 
     /// Starts from the item exactly as stored, so that "has anything
     /// changed" is a comparison with the database rather than with a guess.
@@ -101,7 +104,18 @@ struct ItemEditSheet: View {
                         .disabled(!(productChanged || dateChanged) || trimmedName.isEmpty)
                 }
             }
+            .alert("Keep both?", isPresented: askingAboutLookalikes) {
+                Button("Keep both") { commit() }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("There's already \(lookalikes.joined(separator: " and ")). "
+                     + "Saving keeps this as a separate item.")
+            }
         }
+    }
+
+    private var askingAboutLookalikes: Binding<Bool> {
+        Binding(get: { !lookalikes.isEmpty }, set: { if !$0 { lookalikes = [] } })
     }
 
     /// A unit can be chosen once, while there is none. After that it is
@@ -143,8 +157,13 @@ struct ItemEditSheet: View {
 
     private var productChanged: Bool {
         let item = detail.item
-        return trimmedName != item.name || trimmedBrand != item.brand
+        return identityChanged
             || shelfLifeClass != item.shelfLifeClass || baseUnit != item.baseUnit
+    }
+
+    /// The name or brand, the two facts another product could share.
+    private var identityChanged: Bool {
+        trimmedName != detail.item.name || trimmedBrand != detail.item.brand
     }
 
     private var labelDate: String? {
@@ -171,7 +190,27 @@ struct ItemEditSheet: View {
     /// can get refused (a name already taken); a refusal there stops before
     /// the date is touched, so nothing is half-saved by surprise. The sheet
     /// closes only once everything it was asked to save has landed.
+    ///
+    /// One question can come first. A new name that another product already
+    /// uses under a different brand is allowed — two brands of olive oil are
+    /// two products — but it is usually the same food typed twice, so the
+    /// person is asked before it is saved. Only when the name or brand
+    /// actually changed: setting Keeps on one of two olive oils should not
+    /// ask about the other every time.
     private func save() {
+        if identityChanged {
+            let others = store.sameNameElsewhere(
+                name: trimmedName, brand: trimmedBrand, excluding: detail.item.productId)
+            if !others.isEmpty {
+                lookalikes = others
+                return
+            }
+        }
+        commit()
+    }
+
+    private func commit() {
+        lookalikes = []
         if productChanged {
             let landed = store.updateProduct(
                 id: detail.item.productId, name: trimmedName, brand: trimmedBrand,

@@ -325,6 +325,19 @@ final class PantryStore {
         }
     }
 
+    /// Other products with this name under a different brand, for the
+    /// "keep both?" question — see `Corrections.sameNameElsewhere`.
+    ///
+    /// Empty if the database can't be read. This is a courtesy question,
+    /// not a rule: failing to ask it must not stop a save, so it does not
+    /// set `errorMessage`, which the pantry tab treats as a pantry that
+    /// could not be opened.
+    func sameNameElsewhere(name: String, brand: String?, excluding productId: Int64) -> [String] {
+        guard let database else { return [] }
+        return (try? Corrections(db: database).sameNameElsewhere(
+            name: name, brand: brand, excluding: productId)) ?? []
+    }
+
     /// The date printed on this lot's label, and which kind of date it is.
     @discardableResult
     func setLabelDate(lot: Int64, date: String, kind: String, precision: String = "day") -> Bool {

@@ -82,6 +82,14 @@ because two products with one identity would be one food counted twice; the
 unique index on `(canonical_name, brand_key)` stays as the backstop. An empty
 brand is stored as no brand, since the index already treats them as the same.
 
+The check ignores capitals and surrounding spaces, though the index does not.
+The first test on a real phone found why: "indomie instant noodles" had been
+renamed in beside "Indomie instant noodles", which the exact index allowed and
+no person would read as a different name. A rename onto a name another product
+uses **under a different brand, or none**, is allowed — two brands of olive oil
+are two products — but the edit screen asks "keep both?" first, naming the
+other product, because it is far more often the same food typed twice.
+
 **The unit can be filled in, never changed.** `pantry_event` has no unit
 column; a delta is read in whatever unit its product has when it is read. So a
 change from grams to millilitres would not convert anything — it would relabel

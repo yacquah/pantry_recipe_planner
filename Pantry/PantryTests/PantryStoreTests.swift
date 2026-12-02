@@ -311,6 +311,30 @@ struct PantryStoreTests {
         }
     }
 
+    /// The two halves of the rename rule the edit sheet relies on: the same
+    /// name and brand in other capitals is refused outright, and the same name
+    /// under another brand is found so the sheet can ask "keep both?".
+    @Test("renames: capitals don't dodge a clash, and another brand's name is found to ask about")
+    func renameLookalikes() throws {
+        try withStore { store in
+            store.importStarterInventory()
+            let honey = try lot(store, "Honey")
+
+            #expect(store.updateProduct(
+                id: honey.productId, name: "jasmine RICE", brand: nil,
+                shelfLifeClass: "ambient_stable", baseUnit: "g") == false,
+                    "Jasmine rice has no brand either, so this is the same product")
+            store.dismissError()
+
+            #expect(store.sameNameElsewhere(
+                name: "jasmine rice", brand: "Clover", excluding: honey.productId)
+                == ["'Jasmine rice', with no brand"])
+            #expect(store.sameNameElsewhere(
+                name: "Honey", brand: "Rowse", excluding: honey.productId).isEmpty,
+                    "a product is never its own lookalike")
+        }
+    }
+
     @Test("setting how it keeps resolves the attention flag and plans a reminder")
     func settingKeeps() throws {
         try withStore { store in
