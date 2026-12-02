@@ -156,13 +156,22 @@ final class PantryUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Edit"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Save"].isEnabled, "nothing to save until something changes")
 
-        app.buttons["edit-keeps"].tap()
-        let choice = app.buttons[target]
-        XCTAssertTrue(choice.waitForExistence(timeout: 5), "the Keeps menu offers \(target)")
-        choice.tap()
-
-        XCTAssertTrue(app.buttons["Save"].isEnabled)
-        app.buttons["Save"].tap()
+        // Checked, not assumed: on a loaded simulator a tap on a menu item
+        // can land while the menu is still opening, close it, and choose
+        // nothing. One more go before calling it a failure.
+        let save = app.buttons["Save"]
+        for attempt in 1...2 {
+            app.buttons["edit-keeps"].tap()
+            let choice = app.buttons[target]
+            XCTAssertTrue(choice.waitForExistence(timeout: 5), "the Keeps menu offers \(target)")
+            choice.tap()
+            // A fresh expectation each time: one can only be waited on once.
+            let enabled = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "isEnabled == true"), object: save)
+            if XCTWaiter.wait(for: [enabled], timeout: 5) == .completed { break }
+            XCTAssertLessThan(attempt, 2, "choosing \(target) should make Save available")
+        }
+        save.tap()
 
         XCTAssertTrue(page.waitForExistence(timeout: 5), "back on the item's page")
         XCTAssertTrue(app.staticTexts[target].waitForExistence(timeout: 5),
