@@ -306,6 +306,9 @@ extension LotDetail {
 /// "When" only for opening, because the opened shelf life counts from that
 /// day and the rice opened last week should not get a fresh week. "How
 /// much" only for a lot that holds several, and starts at one of them.
+/// Opening part of such a lot also asks whether any of it is left — see
+/// `Outcome` — so a pack cooked the moment it was opened is recorded as
+/// eaten, not kept as an opened lot that no longer exists.
 private struct StateChangeSheet: View {
     let store: PantryStore
     let detail: LotDetail
@@ -316,6 +319,24 @@ private struct StateChangeSheet: View {
     @State private var openedOn = Date()
     @State private var amount: String
     @State private var refusal: String?
+    @State private var outcome: Outcome = .stillOpen
+    @State private var wasteReason = LedgerSheet.reasons[0].0
+
+    /// What became of the part that was opened.
+    ///
+    /// Opening one pack out of ten usually means cooking it there and then.
+    /// Splitting it off as an "opened" lot would invent a pack that is no
+    /// longer in the kitchen — and remind about it in a week. So the sheet
+    /// asks first: still there and open (the split), eaten (a CONSUME), or
+    /// binned (a WASTE, with why). Only the first adds a lot.
+    enum Outcome: Hashable {
+        case stillOpen, ate, threwOut
+    }
+
+    /// Asked only when opening part of a lot that holds several. A single
+    /// jar is marked opened as before — the owner's call, so that opening
+    /// something is never more than one question for the common case.
+    private var asksWhatHappened: Bool { change == .opened && detail.canSplit }
 
     init(store: PantryStore, detail: LotDetail, change: ItemDetailView.StateChange) {
         self.store = store
@@ -330,20 +351,6 @@ private struct StateChangeSheet: View {
                 if let refusal {
                     Section {
                         Text(refusal).foregroundStyle(.red)
-                    }
-                }
-
-                if change == .opened {
-                    Section {
-                        DatePicker("Opened on", selection: $openedOn, in: ...Date(),
-                                   displayedComponents: .date)
-                    } footer: {
-                        if detail.holdsSeveral && !detail.canSplit {
-                            Text("How much is left isn't known, so this marks the "
-                                 + "whole lot. Recount it first to open just one.")
-                        } else {
-                            Text("How long it keeps once opened is counted from this day.")
-                        }
                     }
                 }
 
@@ -363,6 +370,46 @@ private struct StateChangeSheet: View {
                         Text("Enter everything that's left to mark the whole lot.")
                     }
                 }
+
+                if asksWhatHappened {
+                    Section {
+                        Picker("Is any of it left?", selection: $outcome) {
+                            Text("Yes, it's open").tag(Outcome.stillOpen)
+                            Text("No, I ate it all").tag(Outcome.ate)
+                            Text("No, I threw it out").tag(Outcome.threwOut)
+                        }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                        .accessibilityIdentifier("opened-outcome")
+
+                        if outcome == .threwOut {
+                            Picker("Why?", selection: $wasteReason) {
+                                ForEach(LedgerSheet.reasons, id: \.0) { Text($0.1).tag($0.0) }
+                            }
+                        }
+                    } header: {
+                        Text("Is any of it left?")
+                    } footer: {
+                        Text(outcomeFooter)
+                    }
+                }
+
+                // The day only matters for something still open: its opened
+                // shelf life counts from it. Eaten or binned, there is nothing
+                // left for it to describe.
+                if change == .opened && outcome == .stillOpen {
+                    Section {
+                        DatePicker("Opened on", selection: $openedOn, in: ...Date(),
+                                   displayedComponents: .date)
+                    } footer: {
+                        if detail.holdsSeveral && !detail.canSplit {
+                            Text("How much is left isn't known, so this marks the "
+                                 + "whole lot. Recount it first to open just one.")
+                        } else {
+                            Text("How long it keeps once opened is counted from this day.")
+                        }
+                    }
+                }
             }
             .navigationTitle(change == .opened ? "I opened it" : "I froze it")
             .navigationBarTitleDisplayMode(.inline)
@@ -371,10 +418,33 @@ private struct StateChangeSheet: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }
+                    Button(saveTitle) { save() }
                         .disabled(detail.canSplit && quantity == nil)
                 }
             }
+        }
+    }
+
+    private var outcomeFooter: String {
+        switch outcome {
+        case .stillOpen:
+            "The opened part becomes its own entry, with the shorter shelf life of "
+                + "something opened. The rest stays sealed."
+        case .ate:
+            "Recorded as eaten. Nothing new is added, and the rest stays sealed."
+        case .threwOut:
+            "Recorded as thrown out, with why. The reasons are how the app shows "
+                + "where waste comes from."
+        }
+    }
+
+    /// The button says what will be written, not just that something will.
+    private var saveTitle: String {
+        guard asksWhatHappened else { return "Save" }
+        switch outcome {
+        case .stillOpen: return "Save"
+        case .ate:       return "Record as eaten"
+        case .threwOut:  return "Record as thrown out"
         }
     }
 
@@ -392,6 +462,22 @@ private struct StateChangeSheet: View {
         let part = detail.canSplit ? quantity : nil
         let landed: Bool
         switch change {
+        case .opened where asksWhatHappened && outcome != .stillOpen:
+            guard let part else { return }
+            // Eating or binning more than the lot holds would take the
+            // balance below zero — food the ledger says is less than none.
+            if let balance = detail.item.balance, part > balance {
+                refusal = "There's only \(BarcodeForm.plain(balance)) "
+                    + "\(detail.item.baseUnit ?? "") left in this lot."
+                return
+            }
+            // Counting is exact; a share of a bag is an estimate — the same
+            // rule a split uses for its transfer.
+            let precision = detail.item.baseUnit == "count" ? "measured" : "estimated"
+            landed = outcome == .ate
+                ? store.eat(lot: detail.id, quantity: part, precision: precision)
+                : store.waste(lot: detail.id, quantity: part, reason: wasteReason,
+                              precision: precision)
         case .opened:
             landed = store.markOpened(
                 lot: detail.id, on: CaptureSheet.iso.string(from: openedOn), quantity: part)

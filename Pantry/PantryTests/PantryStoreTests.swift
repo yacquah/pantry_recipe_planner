@@ -335,6 +335,27 @@ struct PantryStoreTests {
         }
     }
 
+    /// "I opened it… No, I ate it all" records through `eat`, and that sheet
+    /// closes only on a real save — so eating and binning have to say
+    /// whether they landed, false included.
+    @Test("eating and binning say whether they landed")
+    func eatAndWasteReport() throws {
+        try withStore { store in
+            store.importStarterInventory()
+            let indomie = try lot(store, "Indomie instant noodles")
+
+            #expect(store.eat(lot: indomie.lotId, quantity: 1, precision: "measured"))
+            #expect(try lot(store, "Indomie instant noodles").balance == 9,
+                    "one pack eaten, nine left, and no new lot")
+            #expect(store.stock.filter { $0.name == "Indomie instant noodles" }.count == 1)
+
+            #expect(store.waste(lot: indomie.lotId, quantity: 1, reason: "no such reason",
+                                precision: "measured") == false,
+                    "a reason the schema doesn't know is refused")
+            store.dismissError()
+        }
+    }
+
     @Test("setting how it keeps resolves the attention flag and plans a reminder")
     func settingKeeps() throws {
         try withStore { store in

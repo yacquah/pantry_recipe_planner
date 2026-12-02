@@ -267,14 +267,20 @@ final class PantryStore {
 
     /// Eating straight from the bag — a CONSUME, not a COOK, because no
     /// recipe accounts for it (ADR 003).
-    func eat(lot: Int64, quantity: Double, precision: String) {
-        write { try Consumption(db: $0).consume(lotId: lot, quantity: quantity, precision: precision) }
+    ///
+    /// Answers whether it landed, like the corrections, because the "I opened
+    /// it" sheet records an eaten pack through here and closes only on a real
+    /// save. The swipe sheet ignores the answer, as it always has.
+    @discardableResult
+    func eat(lot: Int64, quantity: Double, precision: String) -> Bool {
+        correct { try Consumption(db: $0).consume(lotId: lot, quantity: quantity, precision: precision) }
     }
 
     /// Binning something, with the cause. The sub-reason is the point: this app
     /// exists to reduce waste, and different causes indict different things.
-    func waste(lot: Int64, quantity: Double, reason: String, precision: String) {
-        write {
+    @discardableResult
+    func waste(lot: Int64, quantity: Double, reason: String, precision: String) -> Bool {
+        correct {
             try Consumption(db: $0).waste(
                 lotId: lot, quantity: quantity, reason: reason, precision: precision)
         }
