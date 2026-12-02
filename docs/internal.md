@@ -10,8 +10,8 @@ whoever is building the thing, not for someone browsing it.
 
 ## Where things stand
 
-Design is settled: the spec, ten decision records and the schema are done. The
-engine is complete. The app is three tabs and can both read and write.
+Design is settled: the spec, eleven decision records and the schema are done.
+The engine is complete. The app is three tabs and can both read and write.
 
 **The loop is closed** — food can be added, be reminded about, be cooked, and
 come off the ledger, all from the phone. That was the line between "a well
@@ -22,6 +22,12 @@ to one key, looked up on Open Food Facts, and shown on a review form; nothing
 from the lookup is stored as fact until it has been accepted there. A scan with
 no answer saves anyway as `pending`, and nothing retries it yet — that is the
 last v1 item.
+
+**What was saved can be put right** (ADR 011). Every pantry row opens the
+item's page. Its Edit sheet corrects the facts — name, brand, how it keeps, a
+unit nobody recorded, the label date — and the page records opening or
+freezing it, splitting off part of a lot that holds several. Nothing edits the
+ledger; a wrong amount is still put right by a recount.
 
 ### What the engine answers
 
@@ -36,6 +42,7 @@ last v1 item.
 | Which lots may interrupt you, when, and in what words (ADR 001, spec §5) | `pantry alerts` |
 | What is on hand, how much, how far through it you are | `pantry inventory` |
 | Barcode keys, label sizes, and what Open Food Facts proposes (ADR 010) | `pantry lookup BARCODE` |
+| Corrections: product facts, label dates, opening and freezing, lot splits (ADR 011) | `Corrections` — the app only; no CLI command yet |
 
 ### Three refusals the UI makes
 
@@ -68,6 +75,18 @@ All the same rule, and all easy to undo by accident later:
       item just saved until it leaves the frame or three seconds pass, then
       asks whether to add another. Typing the number is also how the
       simulator, which has no camera, exercises the flow.
+- [x] **Editing an item after it is saved.** Decided in ADR 011: a fact
+      recorded wrongly is corrected in place, something that happened is
+      appended, and the ledger is never edited. Every pantry row opens an
+      item page — Keeps with the date's provenance, this purchase, the
+      product's unit and barcodes, and the lot's history in plain words — with
+      a Fix button on anything that needs attention. Edit corrects name,
+      brand, Keeps, a missing unit and the label date. "I opened it…" and "I
+      froze it…" change the whole lot, or for one that holds several (ten
+      cans, ten packs), ask how much and split it off with a `TRANSFER` pair
+      (ADR 007). Capture also fills in a reused product's missing unit or
+      class. An unknown class now needs attention even when a label date
+      covers the expiry, because it decides whether anyone is reminded.
 - [ ] **Resolving pending lookups.** A scan saved with no answer — offline,
       timed out, a Wi-Fi login page — is `lookup_status = 'pending'`, and
       `ix_raw_pending_lookup` is its queue, but nothing drains it. Retry on
@@ -93,6 +112,14 @@ All the same rule, and all easy to undo by accident later:
       starts at "Not sure yet". Open Food Facts' categories could suggest a
       class — maybe. It would be a hint on the form, under the same
       propose-never-write rule, and it means asking for one more field.
+- [ ] **Telling the app what was used, by voice.** "Used 200 g of rice and
+      two onions", said at the counter, turned by on-device speech
+      recognition into proposed Ate or Cooked entries on a review form. Never
+      written silently: like a recipe's amounts, what was heard is a default
+      a person confirms, because a misheard number in an append-only ledger
+      can only be undone by another entry (ADR 003). Not built.
+- [ ] **A command for corrections.** Every other rule can be inspected from
+      `pantry`; `Corrections` (ADR 011) can only be driven from the phone.
 
 ### Phase 2 (committed, not started)
 
@@ -109,11 +136,11 @@ prove.
 
 | Where | Framework | Covers | Command |
 |---|---|---|---|
-| `core/Tests/PantryCoreTests/` | Swift Testing | 108 tests, 22 suites — every rule, including barcode keys, label sizes and the lookup | `swift test --package-path core` |
-| `Pantry/PantryTests/` | Swift Testing | 36 tests — the store (opening, migrating, every write path, barcode lookups), the double-scan guard, the scan box's geometry | `xcodebuild test … -only-testing:PantryTests` |
-| `Pantry/PantryUITests/` | XCTest | Tab wiring, the capture sheet, the swipe gestures — 5 tests, plus a launch test that runs in four configurations | `xcodebuild test … -only-testing:PantryUITests` |
+| `core/Tests/PantryCoreTests/` | Swift Testing | 132 tests, 23 suites — every rule, including barcode keys, label sizes, the lookup and corrections | `swift test --package-path core` |
+| `Pantry/PantryTests/` | Swift Testing | 44 tests — the store (opening, migrating, every write path, corrections, barcode lookups), the double-scan guard, the scan box's geometry | `xcodebuild test … -only-testing:PantryTests` |
+| `Pantry/PantryUITests/` | XCTest | Tab wiring, the capture sheet, the swipe gestures, correcting an item from its page — 6 tests, plus a launch test that runs in four configurations | `xcodebuild test … -only-testing:PantryUITests` |
 
-A full app run is 45 test runs.
+A full app run is 54 test runs.
 
 None of these touch the network. The Open Food Facts tests replay responses
 recorded byte for byte from the live server — Nutella, Cheerios, and a miss —
@@ -178,7 +205,8 @@ is entirely above the tab bar; two swipe tests failed on main until it did.
   never recorded, so it is the sole `CANNOT TELL` in cook-tonight. It needs a
   kitchen scale, not a design decision.
 - **The Lipton box has no unit**, which is why it has no quantity. Both surface
-  under "Needs attention" rather than being quietly counted as zero.
+  under "Needs attention" rather than being quietly counted as zero. Its unit
+  can now be set from its page, once somebody has looked inside.
 - **Phase 2's backend language is deliberately open** (ADR 008) and is the
   natural place for TypeScript practice.
 - **A repeat scan prefills from the product's latest lot, not that barcode's.**
@@ -195,9 +223,9 @@ is entirely above the tab bar; two swipe tests failed on main until it did.
 
 ## Build log
 
-Six phases: two weeks of design before any application code, then the
+Seven phases: two weeks of design before any application code, then the
 engine, then the client, then the tooling and UI, then barcode capture, then
-tuning the scanner in a real kitchen. Each
+tuning the scanner in a real kitchen, then putting right what was saved. Each
 entry says what it settled, because the point of the sequence is that nothing
 was coded until the ambiguity was gone.
 
@@ -257,6 +285,13 @@ was coded until the ambiguity was gone.
 |---|---|
 | The flashlight froze the camera | Lit through the wrong camera device. Found by logging the scanner's session interruptions on the phone and trying each candidate fix in one sitting: the single wide camera interrupted the scanner every time, the combined camera it runs on never did |
 | Codes read only inside a box | A wide, barcode-shaped box with the rest of the picture dimmed, so the jar beside the one you hold is not read. One function draws the box and sets the scanner's reading area, so the two cannot drift apart |
+
+**Editing what was saved — 1 December**
+
+| Milestone | What it settled |
+|---|---|
+| Corrections in the engine, and ADR 011 | A fact is corrected in place, an event is appended, the ledger is never edited. The unit can be filled in but never changed; a split is a new lot and a `TRANSFER` pair; an unknown class needs attention even with a label date; checks 108 → 132 |
+| An item page behind every pantry row | Keeps with provenance, this purchase, the product, the history; Edit for facts, "I opened it…" and "I froze it…" for events, with the ten cans of tomato paste from ADR 007 finally splittable from the phone |
 
 ---
 
