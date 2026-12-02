@@ -135,6 +135,85 @@ struct InventoryTests {
         }
     }
 
+    /// A label date answers "when", but only the class answers "will anybody
+    /// be told" — so an unclassed item with a date is still a question.
+    @Test("an unknown class is flagged even when a label date covers the expiry")
+    func unknownClass() throws {
+        try withTemporaryDatabase { db in
+            let f = try Fixture(db, shelfLifeClass: nil)
+            let dated = try f.lot(expires: "2027-01-01")
+            try f.event(dated, 100, "CAPTURE", "2026-01-01T10:00:00")
+            let undated = try f.lot()
+            try f.event(undated, 100, "CAPTURE", "2026-01-01T10:00:00")
+
+            let items = try Inventory(db: db).all()
+            let withDate = try #require(items.first { $0.lotId == dated })
+            #expect(withDate.expirySource == "label")
+            #expect(withDate.needsAttention)
+            #expect(withDate.attentionReason == "how it keeps isn't set")
+
+            let withoutDate = try #require(items.first { $0.lotId == undated })
+            #expect(withoutDate.attentionReason == "no date, and none can be worked out",
+                    "the missing date is the bigger gap, and setting the class fixes both")
+        }
+    }
+
+    @Test("one lot's detail carries its own columns, the barcodes and the ledger in order")
+    func detail() throws {
+        try withTemporaryDatabase { db in
+            let f = try Fixture(db)
+            try db.run("INSERT INTO product_barcode (barcode, product_id) VALUES ('0016000275287', ?)",
+                       [.int(f.productId)])
+            let lot = try f.lot(expires: "2027-01-01")
+            try db.run("UPDATE lot SET units_per_container = 5, size_per_unit = 85 WHERE id = ?",
+                       [.int(lot)])
+            try f.event(lot, 1000, "CAPTURE", "2026-01-01T10:00:00")
+            try f.event(lot, nil, "ADJUSTMENT", "2026-01-09T10:00:00", observed: 600)
+            try f.event(lot, -250, "CONSUME", "2026-01-05T10:00:00")
+
+            let detail = try #require(try Inventory(db: db).detail(lotId: lot))
+            #expect(detail.id == lot)
+            #expect(detail.item.name == "Test rice")
+            #expect(detail.item.balance == 600, "the recount is the checkpoint")
+            #expect(detail.acquiredOn == "2026-01-01")
+            #expect(detail.expiresOn == "2027-01-01")
+            #expect(detail.expiryKind == "best_before")
+            #expect(detail.expiresOnPrecision == "day")
+            #expect(detail.isOpened == false)
+            #expect(detail.isFrozen == false)
+            #expect(detail.openedOn == nil)
+            #expect(detail.unitsPerContainer == 5)
+            #expect(detail.sizePerUnit == 85)
+            #expect(detail.barcodes == ["0016000275287"])
+
+            #expect(detail.history.map(\.reason) == ["CAPTURE", "CONSUME", "ADJUSTMENT"],
+                    "by when it happened, not by when it was written")
+            #expect(detail.history.map(\.delta) == [1000, -250, nil])
+            #expect(detail.history.last?.observedQty == 600)
+
+            #expect(try Inventory(db: db).detail(lotId: 999) == nil)
+        }
+    }
+
+    /// Seed row 11 might have been fresh or frozen, and for a while nobody
+    /// knew. A NULL flag is "nobody said", and must not arrive as "no".
+    @Test("an open or frozen state nobody recorded is nil, not false")
+    func detailUnknownState() throws {
+        try withTemporaryDatabase { db in
+            let f = try Fixture(db)
+            let lot = try db.run(
+                "INSERT INTO lot (product_id, acquired_on) VALUES (?, '2026-01-01')",
+                [.int(f.productId)])
+
+            let detail = try #require(try Inventory(db: db).detail(lotId: lot))
+            #expect(detail.isOpened == nil)
+            #expect(detail.isFrozen == nil)
+            #expect(detail.barcodes.isEmpty)
+            #expect(detail.history.isEmpty)
+            #expect(detail.item.balance == nil, "no events, so nothing is known")
+        }
+    }
+
     /// A known deadline outranks an unknown one, the same ordering FEFO uses.
     ///
     /// The class is left unknown on purpose. Since migration 005 every
