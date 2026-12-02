@@ -149,9 +149,12 @@ struct TodaySummaryTests {
         #expect(headline(["2026-11-20", "2026-11-30"]) == "2 past their date")
     }
 
-    @Test("nothing coming up says so, with the window it looked at")
+    /// The card shows an icon and a few words instead of a headline; the
+    /// function answers with the same words in case anything asks it.
+    @Test("nothing coming up is said in a few words")
     func nothing() {
-        #expect(headline([]) == "Nothing to use in the next 3 days")
+        #expect(headline([]) == "Nothing due soon")
+        #expect(headline([]) == TodaySummary.useSoonEmpty)
     }
 
     /// The day the clocks go back in Los Angeles is 25 hours long. Counting
@@ -163,15 +166,18 @@ struct TodaySummaryTests {
         #expect(TodaySummary.daysFrom(saturday, to: "not a date", calendar: calendar) == nil)
     }
 
-    @Test("the Use soon card states what it left out, in the right number")
-    func useSoonExclusions() {
-        #expect(TodaySummary.useSoonExclusions(total: 12, notApplicable: 2, unknown: 1)
-                == "12 items · 2 don't expire · 1 couldn't be assessed")
-        #expect(TodaySummary.useSoonExclusions(total: 1, notApplicable: 1, unknown: 0)
-                == "1 item · 1 doesn't expire · 0 couldn't be assessed")
+    /// The card shows three; the rest are one short line, not a sentence.
+    @Test("the Use soon card says how many more, briefly, and only when there are more")
+    func more() {
+        #expect(TodaySummary.more(2) == "+2 more")
+        #expect(TodaySummary.more(0) == nil)
+        #expect(TodaySummary.more(-1) == nil, "fewer than three shown is not 'more'")
     }
 
-    @Test("an unknown amount is never counted as low, and is counted as not ranked")
+    /// Basmati's amount was never recorded. It must not be counted as low —
+    /// an unknown is not a level — and the card says nothing about it: the
+    /// "need a look" pill under the cards is where it is counted.
+    @Test("an unknown amount is never counted as low")
     func runningLow() {
         let stock = [
             lot("Tomato paste", id: 1, balance: 20, total: 100),   // 20% — low
@@ -180,17 +186,15 @@ struct TodaySummaryTests {
         ]
         #expect(TodaySummary.runningLowCount(stock) == 1)
         #expect(TodaySummary.runningLowHeadline(stock) == "1 item")
-        #expect(TodaySummary.notRanked(stock) == 1)
-        #expect(TodaySummary.runningLowExclusions(stock) == "1 not ranked · quantity unknown")
     }
 
     /// The emptiest three things in a full cupboard are not running low.
-    @Test("a full cupboard has nothing low, and says how many it checked")
+    @Test("a full cupboard has nothing low, said in two words")
     func fullCupboard() {
         let stock = [lot("Rice", id: 1, balance: 90), lot("Honey", id: 2, balance: 60)]
         #expect(TodaySummary.runningLowCount(stock) == 0)
         #expect(TodaySummary.runningLowHeadline(stock) == "Nothing low")
-        #expect(TodaySummary.runningLowExclusions(stock) == "All 2 checked")
+        #expect(TodaySummary.runningLowEmpty == "Nothing low")
     }
 
     @Test("the low line is the store's own, so the card and the bars agree")
@@ -209,13 +213,21 @@ struct TodaySummaryTests {
     }
 
     /// ADR 004: only a yes is ready. "Probably" is check first.
-    @Test("Cook tonight counts only a yes as ready, and names the rest by why")
+    @Test("Cook tonight counts only a yes as ready; the 'of 4' says the rest")
     func cookTonight() {
         let verdicts: [Verdict] = [.yes, .probably, .cannotTell, .no]
         #expect(TodaySummary.cookHeadline(verdicts) == "1 of 4 ready")
-        #expect(TodaySummary.cookExclusions(verdicts) == "1 probably · 1 can't tell · 1 short")
-        #expect(TodaySummary.cookExclusions([.yes, .yes]) == nil, "nothing left out, nothing said")
         #expect(TodaySummary.cookHeadline([]) == "No recipes yet")
+    }
+
+    /// The card's empty state: a few words for "none is a yes" and for "there
+    /// are no recipes", and nothing at all when a recipe is ready to show.
+    @Test("Cook tonight with nothing ready says so in two or three words")
+    func cookEmpty() {
+        #expect(TodaySummary.cookEmpty([.yes, .no]) == nil, "a ready recipe is shown instead")
+        #expect(TodaySummary.cookEmpty([.probably, .cannotTell, .no]) == "Nothing ready",
+                "a probably is not ready (ADR 004)")
+        #expect(TodaySummary.cookEmpty([]) == "No recipes yet")
     }
 }
 

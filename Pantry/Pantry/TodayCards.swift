@@ -6,9 +6,12 @@ import PantryCore
 // cooked. Their words come from `TodaySummary`, where they are tested; these
 // views only lay them out.
 //
-// Each card ends with the line that says what its answer left out (rule 4),
-// in the same place and the same size on all three, so it reads as part of
-// the answer rather than small print.
+// They are summaries, so each carries a headline and its items and nothing
+// else — no line of what the answer left out. That was Yaw's call on
+// 2 December, and the reason it is safe is just below the cards: the purple
+// "need a look" pill counts everything the app couldn't place (see
+// `TodaySummary`). When a card has nothing to say, it says so in a few words
+// beside an icon, the same way on all three.
 
 /// What to use up soonest: the big card.
 struct UseSoonCard: View {
@@ -28,14 +31,18 @@ struct UseSoonCard: View {
                 Eyebrow(text: Theme.TodayCard.useSoon.title,
                         symbol: Theme.TodayCard.useSoon.symbol)
                     .foregroundStyle(.white.opacity(0.9))
-                Text(TodaySummary.useSoonHeadline(report.items, today: today))
-                    .font(.title.bold())
-                    .fontDesign(.rounded)
-                    .foregroundStyle(.white)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !report.items.isEmpty {
+                    Text(TodaySummary.useSoonHeadline(report.items, today: today))
+                        .font(.title.bold())
+                        .fontDesign(.rounded)
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
-            if !report.items.isEmpty {
+            if report.items.isEmpty {
+                CardEmptyState(symbol: "checkmark.seal.fill", text: TodaySummary.useSoonEmpty)
+            } else {
                 GlassEffectContainer(spacing: 8) {
                     VStack(spacing: 8) {
                         ForEach(report.items.prefix(Self.shown), id: \.lotId) { item in
@@ -48,18 +55,13 @@ struct UseSoonCard: View {
                         }
                     }
                 }
-            }
 
-            VStack(alignment: .leading, spacing: 2) {
-                if report.items.count > Self.shown {
-                    Text("and \(report.items.count - Self.shown) more · first under Soonest below")
+                if let more = TodaySummary.more(report.items.count - Self.shown) {
+                    Text(more)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.92))
                 }
-                Text(TodaySummary.useSoonExclusions(
-                    total: report.lotsTotal, notApplicable: report.notApplicable,
-                    unknown: report.excludedUnknown))
             }
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(.white.opacity(0.92))
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -73,8 +75,10 @@ struct UseSoonCard: View {
     }
 }
 
-/// One item on the Use soon card: icon, name, the date with where it came
-/// from, and the same badge its tile wears.
+/// One item on the Use soon card: icon, name, and the same badge its tile
+/// wears. Where the date came from is on the item's page, one tap away; the
+/// badge already marks an estimate with "~", which is the part that matters
+/// at a glance.
 private struct UseSoonRow: View {
     let item: ExpiryItem
     let lot: InventoryItem?
@@ -83,16 +87,9 @@ private struct UseSoonRow: View {
     var body: some View {
         HStack(spacing: 12) {
             IconTile(icon, size: 36)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(item.item)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text(TodaySummary.useSoonDetail(item))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(item.item)
+                .font(.headline)
+                .lineLimit(1)
             Spacer(minLength: 8)
             Badge(badge)
         }
@@ -130,10 +127,12 @@ struct RunningLowCard: View {
             Eyebrow(text: Theme.TodayCard.runningLow.title,
                     symbol: Theme.TodayCard.runningLow.symbol)
                 .foregroundStyle(.white.opacity(0.9))
-            Text(TodaySummary.runningLowHeadline(stock))
-                .font(.title2.bold())
-                .fontDesign(.rounded)
-                .foregroundStyle(.white)
+            if lowest != nil {
+                Text(TodaySummary.runningLowHeadline(stock))
+                    .font(.title2.bold())
+                    .fontDesign(.rounded)
+                    .foregroundStyle(.white)
+            }
             Spacer(minLength: 2)
             if let lowest {
                 NavigationLink(value: ItemRoute(lotId: lowest.lotId)) {
@@ -157,18 +156,12 @@ struct RunningLowCard: View {
                     .accessibilityElement(children: .combine)
                 }
                 .buttonStyle(.plain)
-            } else if TodaySummary.notRanked(stock) < stock.count {
-                // A full cupboard is an answer, so the card says what it
-                // checked rather than leaving a hole where a lot would be.
-                Text("Everything with a known amount is more than a third full.")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.92))
-                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                // A full cupboard is an answer, not a hole to fill with the
+                // emptiest things in it — so it is said, briefly.
+                CardEmptyState(symbol: "checkmark.circle.fill", text: TodaySummary.runningLowEmpty)
+                Spacer(minLength: 0)
             }
-            Text(TodaySummary.runningLowExclusions(stock))
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.white.opacity(0.9))
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -195,11 +188,19 @@ struct CookTonightCard: View {
             Eyebrow(text: Theme.TodayCard.cookTonight.title,
                     symbol: Theme.TodayCard.cookTonight.symbol)
                 .foregroundStyle(.white.opacity(0.9))
-            Text(TodaySummary.cookHeadline(recipes.map(\.verdict)))
-                .font(.title2.bold())
-                .fontDesign(.rounded)
-                .foregroundStyle(.white)
-            Spacer(minLength: 2)
+            if let empty = TodaySummary.cookEmpty(recipes.map(\.verdict)) {
+                Spacer(minLength: 2)
+                // A cart when there are recipes but none is ready, because
+                // that is what "nothing ready" means: a store run.
+                CardEmptyState(symbol: recipes.isEmpty ? "fork.knife" : "cart", text: empty)
+                Spacer(minLength: 0)
+            } else {
+                Text(TodaySummary.cookHeadline(recipes.map(\.verdict)))
+                    .font(.title2.bold())
+                    .fontDesign(.rounded)
+                    .foregroundStyle(.white)
+                Spacer(minLength: 2)
+            }
             if let firstReady {
                 HStack(spacing: 8) {
                     Image(systemName: RecipeIcon.symbol(for: firstReady.recipe))
@@ -216,17 +217,36 @@ struct CookTonightCard: View {
                 .glassEffect(.regular,
                              in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
             }
-            if let left = TodaySummary.cookExclusions(recipes.map(\.verdict)) {
-                Text(left)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background { TodayCardBackground(card: .cookTonight) }
         .clipShape(.rect(cornerRadius: Theme.Radius.todayCard, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// What a card shows when it has nothing to report: an icon and a few words,
+/// laid out the same on all three cards so "nothing here" reads as one idea.
+///
+/// The icon is decoration — the words carry the meaning — so VoiceOver reads
+/// only the words.
+private struct CardEmptyState: View {
+    let symbol: String
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: symbol)
+                .font(.title.weight(.semibold))
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.title3.bold())
+                .fontDesign(.rounded)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 }

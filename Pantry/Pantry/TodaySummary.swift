@@ -2,14 +2,39 @@ import Foundation
 import PantryCore
 
 /// The words on the three Today cards: a headline that answers the card's
-/// question, and the line under it that says what the answer left out.
+/// question, or a few words for when there is nothing to say.
 ///
-/// That second line is not decoration. Modelling rule 4 says every total
-/// states its exclusions, so a card that says "1 item running low" must also
-/// say how many items it could not rank. Each function here is pure — the
-/// store's data and the day in, a sentence out — so every case is tested
-/// without a simulator or a calendar that keeps moving.
+/// The cards are summaries, so they carry no more than that. They used to end
+/// with a line of what each answer left out ("2 not ranked · quantity
+/// unknown"), as modelling rule 4 asks of every total; Yaw took those off on
+/// 2 December to keep the cards minimal. The rule still holds for the screen:
+/// the purple "need a look" pill directly under the cards counts every item
+/// the app couldn't place, and each item's page says why. Don't add the
+/// exclusion lines back here — that is where they now live instead.
+///
+/// Each function is pure — the store's data and the day in, a few words
+/// out — so every case is tested without a simulator or a calendar that
+/// keeps moving.
 enum TodaySummary {
+
+    // MARK: Nothing to show
+
+    // Shown beside an icon, so each is a few words, not a sentence.
+
+    static let useSoonEmpty = "Nothing due soon"
+    static let runningLowEmpty = "Nothing low"
+
+    /// "No recipes yet" when there are none, "Nothing ready" when none is a
+    /// yes — or nil, when the card has a ready recipe to show instead.
+    static func cookEmpty(_ verdicts: [Verdict]) -> String? {
+        if verdicts.isEmpty { return "No recipes yet" }
+        return verdicts.contains(.yes) ? nil : "Nothing ready"
+    }
+
+    /// "+2 more": the Use soon card shows three, and says how many it didn't.
+    static func more(_ hidden: Int) -> String? {
+        hidden > 0 ? "+\(hidden) more" : nil
+    }
 
     // MARK: Use soon
 
@@ -22,17 +47,14 @@ enum TodaySummary {
     ///
     /// Takes the report's items rather than the report, because the items
     /// can be built in a test and the report cannot (PantryCore gives it no
-    /// public initialiser).
-    ///
-    /// - Parameter window: How far ahead the report looked. The store asks
-    ///   for three days (`PantryStore.reload`); passed in so the empty case
-    ///   says the number it was actually given.
+    /// public initialiser). With no items the card shows its empty state
+    /// instead, and this answers with the same words.
     static func useSoonHeadline(
-        _ items: [ExpiryItem], window: Int = 3, today: Date,
+        _ items: [ExpiryItem], today: Date,
         calendar: Calendar = .current, locale: Locale = .current
     ) -> String {
         let count = items.count
-        guard count > 0 else { return "Nothing to use in the next \(window) days" }
+        guard count > 0 else { return useSoonEmpty }
 
         let days = items.compactMap { daysFrom(today, to: $0.effectiveDate, calendar: calendar) }
         guard let latest = days.max() else { return "\(count) to use soon" }
@@ -54,25 +76,6 @@ enum TodaySummary {
         }
     }
 
-    /// "12 items · 2 don't expire · 1 couldn't be assessed" — the report's
-    /// `lotsTotal`, `notApplicable` and `excludedUnknown`.
-    static func useSoonExclusions(total: Int, notApplicable: Int, unknown: Int) -> String {
-        [
-            plural(total, "item", "items"),
-            "\(notApplicable) " + (notApplicable == 1 ? "doesn't expire" : "don't expire"),
-            "\(unknown) couldn't be assessed",
-        ].joined(separator: " · ")
-    }
-
-    /// One line under an item on the card: the date and where it came from,
-    /// never a bare date (ADR 001). "use by 3 Dec · from label",
-    /// "around 4 Dec · estimated".
-    static func useSoonDetail(_ item: ExpiryItem) -> String {
-        ItemWording.dateWithProvenance(
-            item.effectiveDate, source: item.source, kind: item.kind,
-            monthOnly: item.isMonthPrecision)
-    }
-
     // MARK: Running low
 
     /// How many lots are below the low line.
@@ -88,25 +91,11 @@ enum TodaySummary {
         }.count
     }
 
-    /// Lots that could not be put on the scale at all.
-    static func notRanked(_ stock: [InventoryItem]) -> Int {
-        stock.filter { $0.remainingFraction == nil }.count
-    }
-
     /// "1 item", or "Nothing low" — which is the right answer to a full
     /// cupboard, not a gap to fill with the three emptiest things in it.
     static func runningLowHeadline(_ stock: [InventoryItem]) -> String {
         let count = runningLowCount(stock)
-        return count == 0 ? "Nothing low" : plural(count, "item", "items")
-    }
-
-    /// "1 not ranked · quantity unknown", or how many were checked when
-    /// nothing was left out.
-    static func runningLowExclusions(_ stock: [InventoryItem]) -> String {
-        let unranked = notRanked(stock)
-        return unranked == 0
-            ? "All \(stock.count) checked"
-            : "\(unranked) not ranked · quantity unknown"
+        return count == 0 ? runningLowEmpty : plural(count, "item", "items")
     }
 
     /// "1020 of 3400 g": how far through the lot is, in its own unit.
@@ -125,26 +114,13 @@ enum TodaySummary {
     // and a RecipeMatch cannot be built outside PantryCore.
 
     /// "1 of 4 ready". Only a yes counts as ready: a "probably" is the
-    /// matcher saying check first (ADR 004), not a promise.
+    /// matcher saying check first (ADR 004), not a promise. The "of 4" is
+    /// what the card says about the rest; the Recipes tab says why each one
+    /// isn't ready.
     static func cookHeadline(_ verdicts: [Verdict]) -> String {
         guard !verdicts.isEmpty else { return "No recipes yet" }
         let ready = verdicts.filter { $0 == .yes }.count
         return "\(ready) of \(verdicts.count) ready"
-    }
-
-    /// "1 probably · 1 can't tell · 1 short": the recipes the headline did
-    /// not count as ready, by why. Nil when every recipe is ready, because
-    /// then nothing was left out.
-    static func cookExclusions(_ verdicts: [Verdict]) -> String? {
-        let parts = [
-            (Verdict.probably, "probably"),
-            (Verdict.cannotTell, "can't tell"),
-            (Verdict.no, "short"),
-        ].compactMap { verdict, words -> String? in
-            let count = verdicts.filter { $0 == verdict }.count
-            return count == 0 ? nil : "\(count) \(words)"
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     // MARK: Helpers
