@@ -293,6 +293,35 @@ public struct Capture {
             if let found = foundId {
                 productId = found
                 reused = true
+
+                // Reusing a product leaves it as it stands — with one
+                // exception. A fact it never had can be filled in from this
+                // capture: the Lipton box bought again by somebody who now
+                // knows it holds tea bags. Only ever from unknown. A unit or
+                // class already set is the product's, and a capture that
+                // disagrees with it is a typing slip as often as it is a
+                // correction, so changing one is the edit screen's job,
+                // where it is deliberate (ADR 011).
+                //
+                // COALESCE keeps whatever is already there, which makes each
+                // line a no-op on a product that has the fact. Same
+                // transaction as the rest, so a capture that fails later
+                // does not leave the product half-improved.
+                if request.baseUnit != nil || request.shelfLifeClass != nil {
+                    try db.run("""
+                        UPDATE product
+                           SET base_unit        = COALESCE(base_unit, ?),
+                               shelf_life_class = COALESCE(shelf_life_class, ?)
+                         WHERE id = ?
+                        """,
+                        [
+                            request.baseUnit.map { SQLValue.text($0) } ?? .null,
+                            request.shelfLifeClass.map { SQLValue.text($0) } ?? .null,
+                            .int(found),
+                        ]
+                    )
+                    try db.refreshProductReview(found)
+                }
             } else {
                 // needs_review is set when the unit or the class is unknown:
                 // the row is usable, and it is also visibly incomplete.

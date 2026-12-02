@@ -112,6 +112,102 @@ struct CaptureTests {
         }
     }
 
+    // MARK: - Filling in a reused product
+
+    private func product(_ db: Database, _ id: Int64) throws -> Row {
+        try #require(try db.query(
+            "SELECT base_unit, shelf_life_class, needs_review FROM product WHERE id = ?",
+            [.int(id)]).first)
+    }
+
+    /// The Lipton box, bought again by somebody who has since looked inside.
+    @Test("a reused product gains the unit and class it never had")
+    func reusePromotesUnknowns() throws {
+        try withCapture { db, capture in
+            let first = try capture.record(CaptureRequest(
+                verbatim: "a Lipton box", name: "Lipton box", brand: "Lipton"))
+            #expect(try product(db, first.productId).int("needs_review") == 1)
+
+            let second = try capture.record(CaptureRequest(
+                verbatim: "Lipton tea, 20 bags", name: "Lipton box", brand: "Lipton",
+                baseUnit: "count", shelfLifeClass: "ambient_stable",
+                quantity: 20, precision: "measured"))
+
+            #expect(second.reusedProduct)
+            let row = try product(db, first.productId)
+            #expect(row.string("base_unit") == "count")
+            #expect(row.string("shelf_life_class") == "ambient_stable")
+            #expect(row.int("needs_review") == 0, "complete now, so no longer asking")
+        }
+    }
+
+    @Test("one fact can be filled in without the other")
+    func reusePromotesOneFact() throws {
+        try withCapture { db, capture in
+            let first = try capture.record(scan())
+            try db.run("UPDATE product SET shelf_life_class = NULL WHERE id = ?",
+                       [.int(first.productId)])
+
+            // Scanned again: found by its barcode, and this time somebody
+            // said how it keeps.
+            var again = scan()
+            again.baseUnit = nil
+            again.shelfLifeClass = "stable_until_opened"
+            try capture.record(again)
+
+            let row = try product(db, first.productId)
+            #expect(row.string("base_unit") == "g", "left as it was")
+            #expect(row.string("shelf_life_class") == "stable_until_opened")
+            #expect(row.int("needs_review") == 0)
+        }
+    }
+
+    /// A capture that disagrees with a known fact is as often a slip as a
+    /// correction. Changing a known unit or class is the edit screen's job.
+    @Test("a reused product's known unit and class are never overwritten")
+    func reuseNeverOverwrites() throws {
+        try withCapture { db, capture in
+            let rice = CaptureRequest(
+                verbatim: "rice", name: "Jasmine rice",
+                baseUnit: "g", shelfLifeClass: "ambient_stable", quantity: 1000)
+            let first = try capture.record(rice)
+
+            var other = rice
+            other.baseUnit = "ml"
+            other.shelfLifeClass = "perishable"
+            try capture.record(other)
+
+            let row = try product(db, first.productId)
+            #expect(row.string("base_unit") == "g")
+            #expect(row.string("shelf_life_class") == "ambient_stable")
+        }
+    }
+
+    /// Filling in the product is part of the capture, not a step before it:
+    /// a capture that fails afterwards leaves the product exactly as it was.
+    @Test("a capture that fails after reusing the product does not fill it in")
+    func promotionRollsBack() throws {
+        try withCapture { db, capture in
+            let first = try capture.record(CaptureRequest(verbatim: "box", name: "Lipton box"))
+
+            // 'week' is not a precision the lot table accepts, so the insert
+            // that follows the product update fails.
+            #expect(throws: (any Error).self) {
+                try capture.record(CaptureRequest(
+                    verbatim: "box", name: "Lipton box",
+                    baseUnit: "count", shelfLifeClass: "ambient_stable",
+                    expiresOn: "2027-04-30", expiryKind: "best_before",
+                    expiryPrecision: "week"))
+            }
+
+            let row = try product(db, first.productId)
+            #expect(row.string("base_unit") == nil)
+            #expect(row.string("shelf_life_class") == nil)
+            #expect(row.int("needs_review") == 1)
+            #expect(try count(db, "lot") == 1)
+        }
+    }
+
     // MARK: - What a scan records
 
     @Test("a scan keeps the code verbatim and teaches the database its key")
