@@ -110,10 +110,10 @@ prove.
 | Where | Framework | Covers | Command |
 |---|---|---|---|
 | `core/Tests/PantryCoreTests/` | Swift Testing | 108 tests, 22 suites — every rule, including barcode keys, label sizes and the lookup | `swift test --package-path core` |
-| `Pantry/PantryTests/` | Swift Testing | The store: opening, migrating, and every write path | `xcodebuild test … -only-testing:PantryTests` |
-| `Pantry/PantryUITests/` | XCTest | Tab wiring, the capture sheet, the swipe gestures | `xcodebuild test … -only-testing:PantryUITests` |
+| `Pantry/PantryTests/` | Swift Testing | 36 tests — the store (opening, migrating, every write path, barcode lookups), the double-scan guard, the scan box's geometry | `xcodebuild test … -only-testing:PantryTests` |
+| `Pantry/PantryUITests/` | XCTest | Tab wiring, the capture sheet, the swipe gestures — 5 tests, plus a launch test that runs in four configurations | `xcodebuild test … -only-testing:PantryUITests` |
 
-The app suites are left without counts while barcode capture adds to them.
+A full app run is 45 test runs.
 
 None of these touch the network. The Open Food Facts tests replay responses
 recorded byte for byte from the live server — Nutella, Cheerios, and a miss —
@@ -139,6 +139,11 @@ first scheduled alert trips a system permission alert and the test hangs.
 swiping one silently does nothing — which looks exactly like a broken gesture.
 Scroll until `isHittable` first. This cost an hour once already.
 
+`isHittable` is not the end of it either. iOS 26's tab bar floats over the
+list, so a row half under the bar still counts as hittable, and a swipe aimed
+at its middle lands on the bar. The `row(_:in:)` helper scrolls until the row
+is entirely above the tab bar; two swipe tests failed on main until it did.
+
 ---
 
 ## Device and provisioning
@@ -153,6 +158,16 @@ Scroll until `isHittable` first. This cost an hour once already.
   relaunch limit of free provisioning no longer applies.
 - Barcode scanning needs the real device: the simulator has no camera, and
   covers the same flow only through typing the number.
+- **The flashlight must be lit through the camera the scanner runs on.**
+  VisionKit's scanner has no torch API, and on a multi-lens iPhone it runs on
+  the combined back camera (dual-wide on a 15 Plus). Lighting the torch
+  through `AVCaptureDevice.default(for: .video)` — the single wide camera —
+  interrupts the scanner's session with `videoDeviceInUseByAnotherClient`, and
+  the picture freezes until the light goes off. `Torch.scannerCamera()` picks
+  the combined camera; see the comment on `Torch` in `ScanFlow.swift`.
+- To read an app's own log on the phone: `xcrun devicectl device process
+  launch --console --device <id> -e '{"KEY":"value"}' com.yacquah.Pantry`
+  streams its stdout to the Mac. That is how the torch fault was found.
 - Local notifications need **no** paid membership. Only push (APNs) would.
 
 ---
@@ -180,8 +195,9 @@ Scroll until `isHittable` first. This cost an hour once already.
 
 ## Build log
 
-Five phases: two weeks of design before any application code, then the
-engine, then the client, then the tooling and UI, then barcode capture. Each
+Six phases: two weeks of design before any application code, then the
+engine, then the client, then the tooling and UI, then barcode capture, then
+tuning the scanner in a real kitchen. Each
 entry says what it settled, because the point of the sequence is that nothing
 was coded until the ambiguity was gone.
 
@@ -234,6 +250,13 @@ was coded until the ambiguity was gone.
 | A capture carries its barcode | A barcode outranks a typed name for identity; the raw payload names the device that sent it, where every capture used to say `cli`; checks 48 → 108 |
 | `pantry lookup` | The newest rule is inspectable from the CLI like every other one |
 | Scanning on the phone | Camera, review form, quick review for repeats, a double-scan guard; an offline scan saves as `pending` (ADR 010) |
+
+**The scanner in a real kitchen — 1 December**
+
+| Milestone | What it settled |
+|---|---|
+| The flashlight froze the camera | Lit through the wrong camera device. Found by logging the scanner's session interruptions on the phone and trying each candidate fix in one sitting: the single wide camera interrupted the scanner every time, the combined camera it runs on never did |
+| Codes read only inside a box | A wide, barcode-shaped box with the rest of the picture dimmed, so the jar beside the one you hold is not read. One function draws the box and sets the scanner's reading area, so the two cannot drift apart |
 
 ---
 
