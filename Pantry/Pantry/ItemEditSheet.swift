@@ -1,0 +1,201 @@
+import SwiftUI
+import PantryCore
+
+/// Correcting what was recorded about an item: the facts, never the events.
+///
+/// Name, brand, Keeps and unit belong to the product, so a change here
+/// changes every purchase of it. The label date belongs to this lot alone.
+/// Nothing on this sheet touches the ledger — how much there is, and what
+/// happened to it, are put right by a recount, which is a new entry rather
+/// than an edit (ADR 003).
+struct ItemEditSheet: View {
+    let store: PantryStore
+    let detail: LotDetail
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name: String
+    @State private var brand: String
+    /// Nil is "Not sure yet", as on the capture forms.
+    @State private var shelfLifeClass: String?
+    /// Only ever edited when it starts as nil; see the unit section.
+    @State private var baseUnit: String?
+    @State private var hasDate: Bool
+    @State private var expiresOn: Date
+    @State private var expiryKind: String
+    @State private var refusal: String?
+
+    /// Starts from the item exactly as stored, so that "has anything
+    /// changed" is a comparison with the database rather than with a guess.
+    init(store: PantryStore, detail: LotDetail) {
+        self.store = store
+        self.detail = detail
+        let item = detail.item
+        _name = State(initialValue: item.name)
+        _brand = State(initialValue: item.brand ?? "")
+        _shelfLifeClass = State(initialValue: item.shelfLifeClass)
+        _baseUnit = State(initialValue: item.baseUnit)
+        _hasDate = State(initialValue: detail.expiresOn != nil)
+        _expiresOn = State(initialValue:
+            detail.expiresOn.flatMap { CaptureSheet.iso.date(from: $0) } ?? Date())
+        _expiryKind = State(initialValue: detail.expiryKind ?? "best_before")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let refusal {
+                    Section {
+                        Label(refusal, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                Section {
+                    TextField("Name", text: $name)
+                    TextField("Brand (optional)", text: $brand)
+                } header: {
+                    Text("Product")
+                } footer: {
+                    Text("Name, brand, Keeps and unit belong to the product, so "
+                         + "they change for every purchase of it. What was typed "
+                         + "when it was added is kept either way.")
+                }
+
+                Section {
+                    Picker("Keeps", selection: $shelfLifeClass) {
+                        Text("Not sure yet").tag(String?.none)
+                        ForEach(CaptureSheet.classes, id: \.0) { Text($0.1).tag(Optional($0.0)) }
+                    }
+                    .accessibilityIdentifier("edit-keeps")
+                } footer: {
+                    Text("This decides whether a missing date is a gap worth "
+                         + "chasing or simply not applicable — and whether you "
+                         + "are reminded at all.")
+                }
+
+                unitSection
+
+                LabelDateSection(hasDate: $hasDate, expiresOn: $expiresOn,
+                                 expiryKind: $expiryKind)
+
+                if hasDate && detail.expiresOn != nil {
+                    Section {
+                        Button("Remove date", role: .destructive) { hasDate = false }
+                    } footer: {
+                        if detail.expiresOnPrecision == "month" {
+                            Text("The label gives only a month. Picking a day "
+                                 + "above records that day instead.")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Edit")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }
+                        .disabled(!(productChanged || dateChanged) || trimmedName.isEmpty)
+                }
+            }
+        }
+    }
+
+    /// A unit can be chosen once, while there is none. After that it is
+    /// shown, not offered: the ledger's amounts have no unit of their own,
+    /// so "changing" grams to millilitres would relabel every one of them
+    /// rather than convert it. Corrections refuses it either way; leaving the
+    /// control out means nobody is offered a choice that will be refused.
+    @ViewBuilder
+    private var unitSection: some View {
+        if let fixed = detail.item.baseUnit {
+            Section {
+                LabeledContent("Unit", value: fixed)
+            } footer: {
+                Text("The unit can't be changed once set: amounts already "
+                     + "recorded don't carry a unit of their own, so 500 g "
+                     + "would simply become 500 ml.")
+            }
+        } else {
+            Section {
+                Picker("Unit", selection: $baseUnit) {
+                    Text("Not set").tag(String?.none)
+                    ForEach(CaptureSheet.units, id: \.self) { Text($0).tag(Optional($0)) }
+                }
+            } footer: {
+                Text("What amounts are counted in. Once set, it can't be changed.")
+            }
+        }
+    }
+
+    // MARK: What changed
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
+
+    /// An empty brand is no brand, as Corrections stores it.
+    private var trimmedBrand: String? {
+        let value = brand.trimmingCharacters(in: .whitespaces)
+        return value.isEmpty ? nil : value
+    }
+
+    private var productChanged: Bool {
+        let item = detail.item
+        return trimmedName != item.name || trimmedBrand != item.brand
+            || shelfLifeClass != item.shelfLifeClass || baseUnit != item.baseUnit
+    }
+
+    private var labelDate: String? {
+        hasDate ? CaptureSheet.iso.string(from: expiresOn) : nil
+    }
+
+    private var dateChanged: Bool {
+        labelDate != detail.expiresOn || (hasDate && expiryKind != detail.expiryKind)
+    }
+
+    /// A month-only label stays month-only if its day was left alone — only
+    /// its kind changed, say. Picking a different day is a claim about the
+    /// day, so it is recorded as one.
+    private var precision: String {
+        labelDate == detail.expiresOn ? (detail.expiresOnPrecision ?? "day") : "day"
+    }
+
+    // MARK: Saving
+
+    /// Product first, then the date, each only if it changed.
+    ///
+    /// They are two writes because they are two different rows — the product
+    /// and this lot. The product goes first because it is the one a person
+    /// can get refused (a name already taken); a refusal there stops before
+    /// the date is touched, so nothing is half-saved by surprise. The sheet
+    /// closes only once everything it was asked to save has landed.
+    private func save() {
+        if productChanged {
+            let landed = store.updateProduct(
+                id: detail.item.productId, name: trimmedName, brand: trimmedBrand,
+                shelfLifeClass: shelfLifeClass, baseUnit: baseUnit)
+            guard landed else { return refuse() }
+        }
+        if dateChanged {
+            let landed: Bool
+            if let labelDate {
+                landed = store.setLabelDate(
+                    lot: detail.id, date: labelDate, kind: expiryKind, precision: precision)
+            } else {
+                landed = store.clearLabelDate(lot: detail.id)
+            }
+            guard landed else { return refuse() }
+        }
+        dismiss()
+    }
+
+    /// Shows the store's sentence here, on the sheet, and clears it there —
+    /// so "that name is taken" never reaches the pantry tab, which treats any
+    /// error as a pantry that could not be opened.
+    private func refuse() {
+        refusal = store.errorMessage ?? "The pantry's database isn't open."
+        store.dismissError()
+    }
+}

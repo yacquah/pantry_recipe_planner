@@ -259,6 +259,193 @@ struct PantryStoreTests {
         }
     }
 
+    // MARK: - Corrections
+
+    /// A starter lot by product name. The starter pantry has one lot each.
+    private func lot(_ store: PantryStore, _ name: String) throws -> InventoryItem {
+        try #require(store.stock.first { $0.name == name })
+    }
+
+    @Test("a rename lands, and every screen reads the new name")
+    func renaming() throws {
+        try withStore { store in
+            store.importStarterInventory()
+            let honey = try lot(store, "Honey")
+
+            let landed = store.updateProduct(
+                id: honey.productId, name: "Clover honey", brand: "Clover",
+                shelfLifeClass: "ambient_stable", baseUnit: "g")
+
+            #expect(landed)
+            #expect(store.errorMessage == nil)
+            #expect(store.stock.contains { $0.name == "Clover honey" })
+            #expect(store.detail(lotId: honey.lotId)?.item.name == "Clover honey")
+        }
+    }
+
+    /// The edit sheet stays open on false and shows the sentence; it has to
+    /// be false, and the sentence has to be there, when nothing was written.
+    @Test("a refused correction says false, says why, and writes nothing")
+    func refusedCorrection() throws {
+        try withStore { store in
+            store.importStarterInventory()
+            let honey = try lot(store, "Honey")
+
+            let landed = store.updateProduct(
+                id: honey.productId, name: "Jasmine rice", brand: nil,
+                shelfLifeClass: "ambient_stable", baseUnit: "g")
+
+            #expect(landed == false)
+            #expect(store.errorMessage?.contains("already a product called 'Jasmine rice'") == true)
+            #expect(store.stock.contains { $0.name == "Honey" }, "still Honey")
+
+            // Shown on the sheet, then cleared, so the pantry tab does not
+            // mistake a refusal for a pantry that could not be opened.
+            store.dismissError()
+            #expect(store.errorMessage == nil)
+
+            #expect(store.updateProduct(
+                id: honey.productId, name: "Honey", brand: "Clover",
+                shelfLifeClass: "ambient_stable", baseUnit: "ml") == false,
+                    "a unit already set cannot be changed")
+        }
+    }
+
+    @Test("setting how it keeps resolves the attention flag and plans a reminder")
+    func settingKeeps() throws {
+        try withStore { store in
+            store.capture(CaptureRequest(
+                verbatim: "chicken thighs", name: "Chicken thighs",
+                baseUnit: "g", quantity: 600, precision: "measured"))
+            let chicken = try lot(store, "Chicken thighs")
+            #expect(store.needsAttention.map(\.lotId) == [chicken.lotId])
+            #expect(store.alerts.isEmpty, "unknown never notifies")
+
+            #expect(store.updateProduct(
+                id: chicken.productId, name: "Chicken thighs", brand: nil,
+                shelfLifeClass: "perishable", baseUnit: "g"))
+
+            #expect(store.needsAttention.isEmpty)
+            #expect(store.alerts.map(\.lotId) == [Int(chicken.lotId)],
+                    "a sealed perishable now has an estimate, so it can remind")
+        }
+    }
+
+    @Test("a label date can be set and removed")
+    func labelDates() throws {
+        try withStore { store in
+            store.importStarterInventory()
+            let honey = try lot(store, "Honey")
+            #expect(honey.expirySource == "label")
+
+            #expect(store.clearLabelDate(lot: honey.lotId))
+            #expect(try lot(store, "Honey").expirySource == "not_applicable",
+                    "honey does not need one")
+            #expect(store.detail(lotId: honey.lotId)?.expiresOn == nil)
+
+            #expect(store.setLabelDate(lot: honey.lotId, date: "2029-01-31", kind: "best_before"))
+            let after = try lot(store, "Honey")
+            #expect(after.expirySource == "label")
+            #expect(after.effectiveDate == "2029-01-31")
+
+            #expect(store.setLabelDate(lot: honey.lotId, date: "2029-02-30", kind: "use_by") == false)
+            #expect(store.errorMessage != nil)
+        }
+    }
+
+    @Test("opening and freezing a whole lot, and undoing both")
+    func openAndFreezeWhole() throws {
+        try withStore { store in
+            store.importStarterInventory()
+            let honey = try lot(store, "Honey")
+
+            #expect(store.markOpened(lot: honey.lotId, on: "2026-11-20", quantity: nil))
+            var detail = try #require(store.detail(lotId: honey.lotId))
+            #expect(detail.isOpened == true)
+            #expect(detail.openedOn == "2026-11-20")
+
+            #expect(store.clearOpened(lot: honey.lotId))
+            detail = try #require(store.detail(lotId: honey.lotId))
+            #expect(detail.isOpened == false)
+            #expect(detail.openedOn == nil)
+
+            #expect(store.markFrozen(lot: honey.lotId, quantity: nil))
+            #expect(store.detail(lotId: honey.lotId)?.isFrozen == true)
+            #expect(store.clearFrozen(lot: honey.lotId))
+            #expect(store.detail(lotId: honey.lotId)?.isFrozen == false)
+            #expect(store.stock.count == 11, "no lot was split off")
+        }
+    }
+
+    /// ADR 007's own example, from the real pantry: a lot of tomato paste
+    /// cans, one opened.
+    @Test("opening one can of several splits it into a lot of its own")
+    func openOneOfSeveral() throws {
+        try withStore { store in
+            store.importStarterInventory()
+            let paste = try #require(store.detail(lotId: try lot(store, "Tomato paste").lotId))
+            #expect(paste.canSplit)
+            #expect(paste.oneUnit == 340, "one can, as the amount to start from")
+            // Nine cans, not ten: the seed already cooked one into jollof.
+            let had = try #require(paste.item.balance)
+
+            #expect(store.markOpened(lot: paste.id, on: "2026-11-20", quantity: 340))
+
+            let lots = store.stock.filter { $0.name == "Tomato paste" }
+            #expect(lots.count == 2)
+            #expect(Set(lots.compactMap(\.balance)) == [had - 340, 340],
+                    "one can moved, and none lost or made on the way")
+
+            let sealed = try #require(store.detail(lotId: paste.id))
+            #expect(sealed.isOpened == false, "the nine stay sealed")
+            #expect(sealed.history.last?.reason == "TRANSFER")
+            #expect(sealed.history.last?.delta == -340)
+
+            let opened = try #require(lots.first { $0.lotId != paste.id })
+            let openedDetail = try #require(store.detail(lotId: opened.lotId))
+            #expect(openedDetail.isOpened == true)
+            #expect(opened.remainingFraction == 1, "a full can, not a tenth of a purchase")
+        }
+    }
+
+    /// Basmati rice: nobody knows how much there is, so "some of it" means
+    /// nothing. The page only offers the whole lot; the store still refuses.
+    @Test("part of a lot of unknown size is refused, with the reason")
+    func splitUnknownRefused() throws {
+        try withStore { store in
+            store.importStarterInventory()
+            let basmati = try lot(store, "Basmati rice")
+            let detail = try #require(store.detail(lotId: basmati.lotId))
+            #expect(detail.canSplit == false)
+
+            #expect(store.markFrozen(lot: basmati.lotId, quantity: 100) == false)
+            #expect(store.errorMessage?.contains("how much is left isn't known") == true)
+            #expect(store.stock.count == 11)
+        }
+    }
+
+    @Test("which lots hold several of something, and what one of them is")
+    func holdsSeveral() throws {
+        try withStore { store in
+            store.importStarterInventory()
+            var details: [String: LotDetail] = [:]
+            for name in ["Indomie instant noodles", "Honey", "Whey protein powder", "Basmati rice"] {
+                let found: LotDetail = try #require(store.detail(lotId: try lot(store, name).lotId))
+                details[name] = found
+            }
+
+            let noodles = try #require(details["Indomie instant noodles"])
+            #expect(noodles.canSplit, "ten packs, counted")
+            #expect(noodles.oneUnit == 1)
+
+            #expect(details["Honey"]?.holdsSeveral == false, "one bottle")
+            #expect(details["Whey protein powder"]?.holdsSeveral == false)
+            #expect(details["Basmati rice"]?.holdsSeveral == false,
+                    "a bag of unknown size is not known to be several")
+            #expect(store.detail(lotId: 999) == nil)
+        }
+    }
+
     // MARK: - Barcodes
 
     /// The Cheerios box from PantryCore's own tests: printed as the 12-digit

@@ -51,7 +51,8 @@ struct LedgerSheet: View {
 
     /// The sub-reasons from ADR 003, in the words the table uses. Each routes
     /// to a different fix, which is why they are not one "wasted" bucket.
-    private let reasons = [
+    /// Static so an item's history can name a cause in the same words.
+    static let reasons = [
         ("expired", "Passed its date"),
         ("spoiled", "Went bad early"),
         ("freezer_burn", "Freezer burn"),
@@ -100,7 +101,7 @@ struct LedgerSheet: View {
                 if action == .waste {
                     Section {
                         Picker("Why", selection: $wasteReason) {
-                            ForEach(reasons, id: \.0) { Text($0.1).tag($0.0) }
+                            ForEach(Self.reasons, id: \.0) { Text($0.1).tag($0.0) }
                         }
                         .pickerStyle(.inline)
                         .labelsHidden()

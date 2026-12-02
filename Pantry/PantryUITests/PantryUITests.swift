@@ -124,6 +124,43 @@ final class PantryUITests: XCTestCase {
                       "the sheet closes and returns to the pantry")
     }
 
+    /// Tapping a row is the only way to an item's page, and the page is the
+    /// only way to correct anything once it is saved. A link that stops
+    /// pushing, or a sheet whose save does not reach the page, leaves every
+    /// mistake permanent while each screen still renders perfectly.
+    @MainActor
+    func testCorrectingAnItemFromItsPage() throws {
+        let app = launchWithData()
+
+        let honey = row("Honey", in: app)
+        XCTAssertTrue(honey.exists, "the pantry should list Honey")
+        honey.tap()
+        let page = app.navigationBars["Honey"]
+        XCTAssertTrue(page.waitForExistence(timeout: 5), "the row opens the item's page")
+
+        // Choose whichever class Honey does not have yet. The simulator keeps
+        // its data between runs, so a test that always picked the same one
+        // would find nothing changed — and Save disabled — the second time.
+        let target = app.staticTexts["Keeps until opened"].exists
+            ? "Doesn't really expire" : "Keeps until opened"
+
+        page.buttons["Edit"].tap()
+        XCTAssertTrue(app.navigationBars["Edit"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Save"].isEnabled, "nothing to save until something changes")
+
+        app.buttons["edit-keeps"].tap()
+        let choice = app.buttons[target]
+        XCTAssertTrue(choice.waitForExistence(timeout: 5), "the Keeps menu offers \(target)")
+        choice.tap()
+
+        XCTAssertTrue(app.buttons["Save"].isEnabled)
+        app.buttons["Save"].tap()
+
+        XCTAssertTrue(page.waitForExistence(timeout: 5), "back on the item's page")
+        XCTAssertTrue(app.staticTexts[target].waitForExistence(timeout: 5),
+                      "and it shows what was saved")
+    }
+
     /// Manual entry has to be reachable and dismissable. It is the only way to
     /// put food in from the phone, so a sheet that cannot be opened or closed
     /// is a broken app however correct the engine underneath is.

@@ -145,6 +145,12 @@ struct CaptureSheet: View {
         ("estimated", "Eyeballed it"),
     ]
 
+    /// A class in the words the picker uses, with nil as "Not sure yet" —
+    /// unknown said plainly, never shown as one of the three.
+    static func classLabel(_ code: String?) -> String {
+        classes.first { $0.0 == code }?.1 ?? "Not sure yet"
+    }
+
     var body: some View {
         if let review {
             BarcodeReview(store: store, review: review)
@@ -422,7 +428,7 @@ private struct BarcodeReview: View {
                     packageRows
                 }
                 precisionPicker
-                LabeledContent("Keeps", value: classLabel(form.shelfLifeClass))
+                LabeledContent("Keeps", value: CaptureSheet.classLabel(form.shelfLifeClass))
                 // Not a picker. Capture reuses a known product as it is, so a
                 // class chosen here would be quietly ignored — and a control
                 // that does nothing is worse than one that is not there.
@@ -542,10 +548,6 @@ private struct BarcodeReview: View {
             return
         }
         review.onSaved(form.sessionEntry, scanNext)
-    }
-
-    private func classLabel(_ code: String?) -> String {
-        CaptureSheet.classes.first { $0.0 == code }?.1 ?? "Not sure yet"
     }
 }
 

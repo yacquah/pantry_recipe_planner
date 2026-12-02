@@ -32,6 +32,13 @@ struct PantryTab: View {
                 }
             }
             .navigationTitle("Pantry")
+            // Every row pushes an ItemRoute, and this turns one into the
+            // item's page. Attached here, outside the if/else above, so it
+            // stays registered whatever the stack's root is showing — a
+            // destination declared inside the list would vanish with it.
+            .navigationDestination(for: ItemRoute.self) { route in
+                ItemDetailView(store: store, lotId: route.lotId)
+            }
             .sheet(item: $pending) { pending in
                 LedgerSheet(store: store, item: pending.item, action: pending.action)
             }
@@ -40,9 +47,10 @@ struct PantryTab: View {
 
     /// Eat, bin and recount, on every lot.
     ///
-    /// Swipes rather than a detail screen: these are the gestures that happen
-    /// while standing at a counter with one hand, and burying them a tap deep
-    /// is how a ledger stops being kept.
+    /// Swipes on the list, not buttons on the item's page: these are the
+    /// gestures that happen while standing at a counter with one hand, and
+    /// burying them a tap deep is how a ledger stops being kept. The page a
+    /// row opens is for looking closer and putting facts right.
     @ViewBuilder
     private func actions(for item: InventoryItem) -> some View {
         Button {
@@ -85,7 +93,13 @@ struct PantryTab: View {
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
 
-                    ForEach(soon.items, id: \.lotId) { ExpiryRow(item: $0) }
+                    // A link by value, not by destination: the row only says
+                    // which lot, and the stack decides what to show for it.
+                    ForEach(soon.items, id: \.lotId) { item in
+                        NavigationLink(value: ItemRoute(lotId: Int64(item.lotId))) {
+                            ExpiryRow(item: item)
+                        }
+                    }
                 }
 
                 if let next = store.alerts.first {
@@ -117,8 +131,10 @@ struct PantryTab: View {
             if !store.runningLow.isEmpty {
                 Section {
                     ForEach(store.runningLow) { item in
-                        StockRow(item: item)
-                            .swipeActions(edge: .trailing) { actions(for: item) }
+                        NavigationLink(value: ItemRoute(lotId: item.lotId)) {
+                            StockRow(item: item)
+                        }
+                        .swipeActions(edge: .trailing) { actions(for: item) }
                     }
                 } header: {
                     Text("Running low")
@@ -131,12 +147,14 @@ struct PantryTab: View {
             if !store.needsAttention.isEmpty {
                 Section {
                     ForEach(store.needsAttention) { item in
-                        LabeledContent {
-                            Image(systemName: "questionmark.circle")
-                                .foregroundStyle(.orange)
-                        } label: {
-                            Text(item.name)
-                            Text(item.attentionReason ?? "")
+                        NavigationLink(value: ItemRoute(lotId: item.lotId)) {
+                            LabeledContent {
+                                Image(systemName: "questionmark.circle")
+                                    .foregroundStyle(.orange)
+                            } label: {
+                                Text(item.name)
+                                Text(item.attentionReason ?? "")
+                            }
                         }
                     }
                 } header: {
@@ -151,8 +169,10 @@ struct PantryTab: View {
 
             Section("Everything") {
                 ForEach(store.stock) { item in
-                    StockRow(item: item)
-                        .swipeActions(edge: .trailing) { actions(for: item) }
+                    NavigationLink(value: ItemRoute(lotId: item.lotId)) {
+                        StockRow(item: item)
+                    }
+                    .swipeActions(edge: .trailing) { actions(for: item) }
                 }
             }
         }
@@ -214,11 +234,18 @@ struct ExpiryRow: View {
     }
 
     private var provenance: String {
-        switch item.source {
-        case "label":          return "from the label" + (item.kind.map { " · \($0.replacingOccurrences(of: "_", with: " "))" } ?? "")
+        Self.provenance(source: item.source, kind: item.kind)
+    }
+
+    /// Where a date came from, in words. Static so the item screen says it
+    /// in exactly the same words as this row — two phrasings of one fact
+    /// would read as two different facts.
+    static func provenance(source: String, kind: String?) -> String {
+        switch source {
+        case "label":          return "from the label" + (kind.map { " · \($0.replacingOccurrences(of: "_", with: " "))" } ?? "")
         case "not_applicable": return "does not expire"
         case "unknown":        return "no date, and none can be worked out"
-        default:               return "worked out from " + item.source
+        default:               return "worked out from " + source
                                         .replacingOccurrences(of: "derived_", with: "")
         }
     }

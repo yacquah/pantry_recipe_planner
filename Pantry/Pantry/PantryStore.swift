@@ -287,6 +287,118 @@ final class PantryStore {
         write { try Consumption(db: $0).adjust(lotId: lot, observed: observed, precision: precision) }
     }
 
+    // MARK: - One item
+
+    /// Everything about one lot, for the item screen. Nil if there is no
+    /// such lot, or it could not be read.
+    ///
+    /// A method rather than a stored property like `stock`, because only the
+    /// screen showing that one item wants it — and that screen asks when it
+    /// opens and after each change it makes, never from inside a body.
+    func detail(lotId: Int64) -> LotDetail? {
+        guard let database else { return nil }
+        do {
+            return try Inventory(db: database).detail(lotId: lotId)
+        } catch {
+            errorMessage = String(describing: error)
+            return nil
+        }
+    }
+
+    // MARK: - Corrections
+
+    // Each of these answers whether the change landed, for the same reason
+    // capture does: the edit sheet closes only on a real save, and shows the
+    // refusal otherwise. The sentences come from Corrections.Invalid, so the
+    // rules and their explanations live in one place, in PantryCore.
+
+    /// Puts right what a product is. Every value is what the product should
+    /// be afterwards, not a patch — see `Corrections.updateProduct`.
+    @discardableResult
+    func updateProduct(
+        id: Int64, name: String, brand: String?, shelfLifeClass: String?, baseUnit: String?
+    ) -> Bool {
+        correct {
+            try Corrections(db: $0).updateProduct(
+                id: id, name: name, brand: brand,
+                shelfLifeClass: shelfLifeClass, baseUnit: baseUnit)
+        }
+    }
+
+    /// The date printed on this lot's label, and which kind of date it is.
+    @discardableResult
+    func setLabelDate(lot: Int64, date: String, kind: String, precision: String = "day") -> Bool {
+        correct {
+            try Corrections(db: $0).setLabelDate(
+                lotId: lot, date: date, kind: kind, precision: precision)
+        }
+    }
+
+    @discardableResult
+    func clearLabelDate(lot: Int64) -> Bool {
+        correct { try Corrections(db: $0).clearLabelDate(lotId: lot) }
+    }
+
+    /// Opened on `day`: all of the lot, or `quantity` of it split off into a
+    /// lot of its own (ADR 007). Nil means all of it.
+    @discardableResult
+    func markOpened(lot: Int64, on day: String, quantity: Double?) -> Bool {
+        correct {
+            try Corrections(db: $0).markOpened(
+                lotId: lot, on: day, quantity: quantity, deviceId: "ios")
+        }
+    }
+
+    /// Into the freezer: all of the lot, or `quantity` of it split off.
+    @discardableResult
+    func markFrozen(lot: Int64, quantity: Double?) -> Bool {
+        correct {
+            try Corrections(db: $0).markFrozen(lotId: lot, quantity: quantity, deviceId: "ios")
+        }
+    }
+
+    /// Undoes "opened" tapped by mistake.
+    @discardableResult
+    func clearOpened(lot: Int64) -> Bool {
+        correct { try Corrections(db: $0).clearOpened(lotId: lot) }
+    }
+
+    /// Undoes "frozen" tapped by mistake.
+    @discardableResult
+    func clearFrozen(lot: Int64) -> Bool {
+        correct { try Corrections(db: $0).clearFrozen(lotId: lot) }
+    }
+
+    /// Forgets the last error, once a screen has shown it where it belongs.
+    ///
+    /// The pantry tab swaps its whole list for "the pantry could not be
+    /// opened" while there is an error to show. That is right for a database
+    /// that will not open, and wrong for "that name is taken": a refusal is
+    /// shown on the sheet that caused it, then cleared, so it never reaches
+    /// the screen meant for real failures.
+    func dismissError() {
+        errorMessage = nil
+    }
+
+    /// A correction, then a reload — judged separately, as `capture` is. A
+    /// write that landed is reported as landed even if the re-read after it
+    /// fails, because saying otherwise would invite making it twice.
+    private func correct(_ body: (Database) throws -> Void) -> Bool {
+        guard let database else { return false }
+        do {
+            try body(database)
+        } catch {
+            errorMessage = String(describing: error)
+            return false
+        }
+        do {
+            try reload()
+        } catch {
+            errorMessage = String(describing: error)
+        }
+        return true
+    }
+
     /// One write, then one reload. Every path through here re-derives the
     /// screens and re-syncs the reminders, so a cooked lot stops being
     /// reminded about without any separate bookkeeping.
