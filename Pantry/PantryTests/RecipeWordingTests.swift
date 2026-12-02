@@ -156,40 +156,36 @@ struct RecipeWordingTests {
 @Suite("Recipes banner")
 struct RecipesBannerTests {
 
-    private func entry(_ name: String, _ verdict: Verdict, unassessed: Int = 0) -> RecipesBanner.Entry {
-        RecipesBanner.Entry(name: name, verdict: verdict, unassessed: unassessed)
+    private func entry(_ name: String, _ verdict: Verdict) -> RecipesBanner.Entry {
+        RecipesBanner.Entry(name: name, verdict: verdict)
     }
 
-    @Test("the signed-off example, word for word")
+    /// The banner is a summary: how many are ready, and which. The rest are
+    /// counted by "of 4" and explained by their own tiles.
+    @Test("the signed-off example: a count and the ready recipe, nothing more")
     func wireframe() {
         let banner = RecipesBanner([
             entry("Chicken & rice traybake", .yes),
             entry("Spinach omelette", .probably),
-            entry("Honey garlic chicken", .cannotTell, unassessed: 1),
+            entry("Honey garlic chicken", .cannotTell),
             entry("Tomato soup", .no),
         ])
         #expect(banner.headline == "1 of 4 recipes ready")
         #expect(banner.readyLine == "Chicken & rice traybake is ready")
-        #expect(banner.exclusions
-                == "1 probably · 1 can't tell · 1 short · 1 ingredient couldn't be assessed")
     }
 
-    @Test("with nothing left out, it says so rather than saying nothing")
-    func nothingExcluded() {
+    @Test("every recipe ready is counted as such")
+    func allReady() {
         let banner = RecipesBanner([entry("A", .yes), entry("B", .yes)])
         #expect(banner.headline == "2 of 2 recipes ready")
-        #expect(banner.exclusions == "Every ingredient could be assessed")
-
-        let short = RecipesBanner([entry("A", .yes), entry("B", .no)])
-        #expect(short.exclusions == "1 short · every ingredient could be assessed")
+        #expect(banner.readyLine == "A is ready")
     }
 
-    @Test("nothing ready is said plainly")
+    @Test("nothing ready is said in two words")
     func nothingReady() {
-        let banner = RecipesBanner([entry("Soup", .no), entry("Side", .cannotTell, unassessed: 2)])
+        let banner = RecipesBanner([entry("Soup", .no), entry("Side", .cannotTell)])
         #expect(banner.headline == "0 of 2 recipes ready")
-        #expect(banner.readyLine == "Nothing ready without a store run")
-        #expect(banner.exclusions == "1 can't tell · 1 short · 2 ingredients couldn't be assessed")
+        #expect(banner.readyLine == "Nothing ready")
     }
 
     /// ADR 004: an estimate may only ever say "probably". A flat "nothing
@@ -233,7 +229,6 @@ struct StarterRecipesTests {
             let banner = RecipesBanner(matches: store.recipes)
             #expect(banner.headline == "3 of 4 recipes ready")
             #expect(banner.readyLine == "Jollof-ish rice is ready")
-            #expect(banner.exclusions == "1 can't tell · 1 ingredient couldn't be assessed")
         }
     }
 

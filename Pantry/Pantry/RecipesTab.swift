@@ -101,16 +101,12 @@ struct RecipesTab: View {
             tint: .accentColor,
             symbol: "fork.knife"
         ) {
-            VStack(alignment: .leading, spacing: 2) {
-                // The recipe the count is about, so the answer can be acted
-                // on without opening anything. Primary and a size up: of the
-                // banner's three lines, this is the one that says what to do.
-                Text(banner.readyLine)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                // Rule 4: never just the good number.
-                Text(banner.exclusions)
-            }
+            // The recipe the count is about, so the answer can be acted on
+            // without opening anything. Nothing after it: the banner is a
+            // summary, and the tiles below say why the rest aren't ready.
+            Text(banner.readyLine)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
         }
         .accessibilityIdentifier("recipes-banner")
     }

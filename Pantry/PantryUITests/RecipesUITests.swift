@@ -65,8 +65,9 @@ final class RecipesUITests: XCTestCase {
         return tile
     }
 
-    /// The banner's count is the tab's one-line answer, and it is the line
-    /// that has to state what it left out.
+    /// The banner's count is the tab's one-line answer. It is a summary, so
+    /// it counts against every recipe ("of 4") and names the ready one — and
+    /// says nothing more; the tiles below carry the rest.
     @MainActor
     func testTheBannerCountsEveryRecipe() throws {
         let app = launchWithData()
@@ -76,8 +77,10 @@ final class RecipesUITests: XCTestCase {
         XCTAssertTrue(banner.waitForExistence(timeout: 5), "the tab opens on its banner")
         XCTAssertTrue(banner.label.contains("of 4 recipes"),
                       "it counts against all four recipes, not just the ready ones: \(banner.label)")
-        XCTAssertTrue(banner.label.contains("couldn't be assessed"),
-                      "and says what the count left out: \(banner.label)")
+        XCTAssertTrue(banner.label.contains("is ready"),
+                      "and names the recipe that is: \(banner.label)")
+        XCTAssertFalse(banner.label.contains("couldn't be assessed"),
+                       "with no line of what was left out: \(banner.label)")
     }
 
     /// The tile is the only way to a recipe's ingredients and to Cook this.

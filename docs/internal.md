@@ -102,12 +102,14 @@ All the same rule, and all easy to undo by accident later:
       the swipes were; Recipes is a banner over a grid of verdicts, each with
       its own page. The shared pieces are in `Pantry/Pantry/DesignSystem/`.
       The tab bar is still a stock `TabView`: iOS 26 gives it the glass.
-      The three Today cards are deliberately minimal: a headline and their
-      items, or an icon and a few words when empty, and **no line of what was
-      left out**. That is a card-level exception to rule 4, Yaw's call after
-      seeing them on the phone; the screen still keeps the rule, because the
-      purple "need a look" pill under the cards counts every item the app
-      couldn't place. Don't put the exclusion lines back on the cards.
+      The three Today cards and the Recipes banner are deliberately minimal:
+      a headline and their items, or an icon and a few words when empty, and
+      **no line of what was left out**. That is a card-level exception to
+      rule 4, Yaw's call after seeing them on the phone; each screen still
+      keeps the rule — on Pantry the purple "need a look" pill under the
+      cards counts every item the app couldn't place, and on Recipes "of 4"
+      gives the total while every tile wears its own verdict. Don't put the
+      exclusion lines back on the cards or the banner.
       Two things learned: `Color.accentColor` as a tint draws glass buttons
       black, so the green is read by name (`Theme.accent`); and the wireframe
       prototypes were real SwiftUI on fake data, rendered in the simulator —

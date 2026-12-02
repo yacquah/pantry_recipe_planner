@@ -191,20 +191,22 @@ extension RecipeMatch {
 }
 
 /// The banner at the top of the Recipes tab: how many recipes can be cooked
-/// without a store run, which one, and — every time — what the count left out.
+/// without a store run, and which one.
+///
+/// A summary, like the Today cards on the Pantry tab, so it carries no line
+/// of what the count left out — Yaw's call on 2 December, for the same
+/// minimal look. The rest is still said, just not here: "1 of 4" names the
+/// total, and every tile under the banner wears its own verdict, the purple
+/// "Can't tell" ones included. Don't put the exclusions line back.
 struct RecipesBanner: Equatable {
     /// "1 of 4 recipes ready".
     let headline: String
-    /// "Chicken & rice traybake is ready", or "Nothing ready without a store run".
+    /// "Chicken & rice traybake is ready", or "Nothing ready".
     let readyLine: String
-    /// "1 probably · 1 can't tell · 1 short · 1 ingredient couldn't be assessed".
-    let exclusions: String
 
     struct Entry {
         let name: String
         let verdict: Verdict
-        /// Ingredients the matcher could not assess (`RecipeMatch.excluded`).
-        let unassessed: Int
     }
 
     /// In the matcher's order, which puts YES first and then by name, so the
@@ -223,29 +225,14 @@ struct RecipesBanner: Equatable {
             // false no that sends someone to the shop for food they have.
             readyLine = "Nothing confirmed — \(maybe.name) probably is"
         } else {
-            readyLine = "Nothing ready without a store run"
+            // The banner's own label already says "without a store run".
+            readyLine = "Nothing ready"
         }
-
-        // Modelling rule 4: an aggregate states what it left out. The
-        // headline counts only YES, so every other verdict is named here, and
-        // so are the ingredients nobody could assess.
-        var parts: [String] = []
-        if count(.probably) > 0   { parts.append("\(count(.probably)) probably") }
-        if count(.cannotTell) > 0 { parts.append("\(count(.cannotTell)) can't tell") }
-        if count(.no) > 0         { parts.append("\(count(.no)) short") }
-        let unassessed = entries.reduce(0) { $0 + $1.unassessed }
-        if unassessed > 0 {
-            parts.append("\(unassessed) ingredient\(unassessed == 1 ? "" : "s") couldn't be assessed")
-        } else {
-            parts.append(parts.isEmpty ? "Every ingredient could be assessed"
-                                       : "every ingredient could be assessed")
-        }
-        exclusions = parts.joined(separator: " · ")
     }
 
     init(matches: [RecipeMatch]) {
         self.init(matches.map {
-            Entry(name: $0.recipe, verdict: $0.verdict, unassessed: $0.excluded)
+            Entry(name: $0.recipe, verdict: $0.verdict)
         })
     }
 }
