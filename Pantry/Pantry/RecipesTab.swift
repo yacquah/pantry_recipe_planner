@@ -1,12 +1,6 @@
 import SwiftUI
 import PantryCore
 
-/// ContentView still says `CookTab(store:)`, and ContentView is shared with
-/// the other redesign branches, so the old name stays valid until that one
-/// line can change. A typealias is a second name for the same type, not a
-/// wrapper: nothing is built twice and nothing behaves differently.
-typealias CookTab = RecipesTab
-
 /// Every recipe, and what can be cooked tonight without a store run.
 ///
 /// The four-state answer from ADR 004 survives to the screen intact. That is

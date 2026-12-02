@@ -65,6 +65,16 @@ enum StatusTone: CaseIterable {
 
 enum Theme {
 
+    // MARK: Accent
+
+    /// The app's green, read from the asset catalog by name.
+    ///
+    /// By name rather than as `Color.accentColor`, because iOS 26 draws glass
+    /// buttons and bar items black when handed `.accentColor` as a tint —
+    /// found independently by the Pantry and Add screens during the redesign.
+    /// ContentView applies it once at the root, so every tab inherits it.
+    static let accent = Color("AccentColor")
+
     // MARK: Corner radii
 
     /// Continuous corners throughout (`style: .continuous`), the squircle

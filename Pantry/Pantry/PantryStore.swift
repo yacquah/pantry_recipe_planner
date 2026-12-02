@@ -270,7 +270,8 @@ final class PantryStore {
     ///
     /// Answers whether it landed, like the corrections, because the "I opened
     /// it" sheet records an eaten pack through here and closes only on a real
-    /// save. The swipe sheet ignores the answer, as it always has.
+    /// save. The ledger sheet (opened from a tile's long-press menu) reads
+    /// `errorMessage` instead, as `recount` gives it nothing else to read.
     @discardableResult
     func eat(lot: Int64, quantity: Double, precision: String) -> Bool {
         correct { try Consumption(db: $0).consume(lotId: lot, quantity: quantity, precision: precision) }

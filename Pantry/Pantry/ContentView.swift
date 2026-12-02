@@ -21,12 +21,15 @@ struct ContentView: View {
                 PantryTab(store: store)
             }
             Tab("Recipes", systemImage: "fork.knife") {
-                CookTab(store: store)
+                RecipesTab(store: store)
             }
             Tab("Add", systemImage: "viewfinder") {
                 AddTab(store: store)
             }
         }
+        // Once, here, so the tab bar and every screen's buttons share the
+        // green — see Theme.accent for why it is named, not .accentColor.
+        .tint(Theme.accent)
         .task { store.start() }
     }
 }

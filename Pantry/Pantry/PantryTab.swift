@@ -35,7 +35,7 @@ struct PantryTab: View {
     @State private var searching = false
 
     /// The fresh green from the asset catalogue (see Theme.swift).
-    private static let accent = Color("AccentColor")
+    private static let accent = Theme.accent
 
     struct PendingAction: Identifiable {
         let item: InventoryItem
