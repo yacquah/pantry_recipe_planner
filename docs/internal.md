@@ -95,14 +95,17 @@ All the same rule, and all easy to undo by accident later:
 
 ### Wanted, not v1-blocking
 
-- [ ] **Liquid Glass.** The destination look: a dark, card-led design with a
-      floating glass tab bar, in the spirit of the Apple Arcade app. Verified
-      available in the iPhoneSimulator26.5 SDK — `glassEffect(_:in:)`,
-      `GlassEffectContainer`, `.buttonStyle(.glass)` / `.glassProminent`,
-      `TabView`+`Tab`, `tabBarMinimizeBehavior`. The app already targets 26.5
-      and the test device runs 26.5.2, so **no availability guards are needed**.
-      The current tab bar is a stock `TabView` on purpose: iOS 26 applies most
-      of the treatment to it for free.
+- [x] **Liquid Glass.** Built on 2 December from wireframes Yaw picked
+      between: light-first, following the phone's setting, accent green, icons
+      rather than product photos. Pantry is Today cards over a grid of tiles
+      filtered by where food is kept (ADR 012), with a long-press menu where
+      the swipes were; Recipes is a banner over a grid of verdicts, each with
+      its own page. The shared pieces are in `Pantry/Pantry/DesignSystem/`.
+      The tab bar is still a stock `TabView`: iOS 26 gives it the glass.
+      Two things learned: `Color.accentColor` as a tint draws glass buttons
+      black, so the green is read by name (`Theme.accent`); and the wireframe
+      prototypes were real SwiftUI on fake data, rendered in the simulator —
+      kept on the unmerged `design/wireframes` branch while it existed.
 - [ ] **Recording a lot weighing.** `measured_piece_weight_g` is read by
       `v_piece_weight` as tier 1 of ADR 004's chain and written *only* by the
       starter seed. Nothing in the CLI or the app can record a weighing, so
@@ -137,10 +140,13 @@ prove.
 | Where | Framework | Covers | Command |
 |---|---|---|---|
 | `core/Tests/PantryCoreTests/` | Swift Testing | 158 tests, 26 suites — every rule, including barcode keys, label sizes, the lookup, corrections and where food is kept | `swift test --package-path core` |
-| `Pantry/PantryTests/` | Swift Testing | 74 tests — the store (opening, migrating, every write path, corrections, barcode lookups, moving a lot), the double-scan guard, the scan box's geometry, and the design system's expiry badge, icons and symbol names | `xcodebuild test … -only-testing:PantryTests` |
-| `Pantry/PantryUITests/` | XCTest | Tab wiring, the capture sheet, the swipe gestures, correcting an item from its page — 6 tests, plus a launch test that runs in four configurations | `xcodebuild test … -only-testing:PantryUITests` |
+| `Pantry/PantryTests/` | Swift Testing | 128 tests — the store (opening, migrating, every write path, corrections, barcode lookups, moving a lot), the double-scan guard, the scan box's geometry, the design system's expiry badge, icons and symbol names, the Pantry shelf's chips, search and sorting, the Today cards' sentences, the Recipes tab's wording, and Stored in following Keeps | `xcodebuild test … -only-testing:PantryTests` |
+| `Pantry/PantryUITests/` | XCTest | Tab wiring, the capture sheet, the long-press menu, filtering by place, correcting an item from its page, the Recipes tiles and pages, the Stored in question — 13 tests, plus a launch test that runs in four configurations | `xcodebuild test … -only-testing:PantryUITests` |
 
-A full app run is 84 test runs.
+A full app run is 145 test runs. Run the UI tests with
+`-parallel-testing-enabled NO`: on this machine parallel clones have hung, and
+the suites import the starter pantry only into an empty one, so their order
+matters.
 
 None of these touch the network. The Open Food Facts tests replay responses
 recorded byte for byte from the live server — Nutella, Cheerios, and a miss —
@@ -223,9 +229,10 @@ is entirely above the tab bar; two swipe tests failed on main until it did.
 
 ## Build log
 
-Seven phases: two weeks of design before any application code, then the
+Eight phases: two weeks of design before any application code, then the
 engine, then the client, then the tooling and UI, then barcode capture, then
-tuning the scanner in a real kitchen, then putting right what was saved. Each
+tuning the scanner in a real kitchen, then putting right what was saved, then
+the redesign. Each
 entry says what it settled, because the point of the sequence is that nothing
 was coded until the ambiguity was gone.
 
@@ -292,6 +299,14 @@ was coded until the ambiguity was gone.
 |---|---|
 | Corrections in the engine, and ADR 011 | A fact is corrected in place, an event is appended, the ledger is never edited. The unit can be filled in but never changed; a split is a new lot and a `TRANSFER` pair; an unknown class needs attention even with a label date; checks 108 → 132 |
 | An item page behind every pantry row | Keeps with provenance, this purchase, the product, the history; Edit for facts, "I opened it…" and "I froze it…" for events, with the ten cans of tomato paste from ADR 007 finally splittable from the phone |
+
+**The redesign — 2 December**
+
+| Milestone | What it settled |
+|---|---|
+| Wireframes from real SwiftUI | Three directions rendered in the simulator on fake data; Yaw mixed two of them, then saw the mix again before any code. Choosing from pictures of the actual toolkit left nothing to translate |
+| Where food is kept, ADR 012 | Migration 006 adds `lot.stored_in` and sorts every existing lot; asked at capture with a recommendation, and the freezer and the frozen state kept as one fact. Reverses ADR 006's cut, because Yaw wanted to browse by place |
+| A design system, then three screens at once | Theme, badges, icons and chips first, so the Pantry, Recipes and Add screens could be built on separate branches in parallel and merged without conflicts; 145 app test runs together |
 
 ---
 

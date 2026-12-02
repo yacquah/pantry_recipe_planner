@@ -7,9 +7,9 @@ An offline-first iOS app in Swift, over a SQLite ledger, with the logic in a
 headless package the app and a CLI both share.
 
 <p align="center">
-  <img src="docs/screenshots/pantry.png" width="270" alt="Pantry tab: what is expiring, what needs attention, and everything on hand">
-  <img src="docs/screenshots/cook.png" width="270" alt="Cook tab: what can be cooked tonight, with four-state verdicts">
-  <img src="docs/screenshots/add.png" width="270" alt="Add tab: manual capture and recent items">
+  <img src="docs/screenshots/pantry.png" width="270" alt="Pantry tab: Today cards for what to use soon, what is running low and what can be cooked, over a grid of everything on hand filtered by fridge, freezer or cupboard">
+  <img src="docs/screenshots/recipes.png" width="270" alt="Recipes tab: how many recipes are ready without a store run, with a four-state verdict on each">
+  <img src="docs/screenshots/add.png" width="270" alt="Add tab: scan a barcode or enter by hand, and the items added most recently with where they are kept">
 </p>
 
 ## Why this exists
@@ -109,7 +109,9 @@ inventory it was designed against — including the awkward rows.
 The engine is complete and the app can both read and write: add an item by
 barcode or by hand, be reminded before it expires, see what is cookable,
 record eating it, and put right anything that was recorded wrongly — all
-offline, on the device.
+offline, on the device. It is drawn in iOS 26's Liquid Glass, follows the
+phone's light or dark setting, and asks where each item is kept so the
+pantry can be browsed by fridge, freezer or cupboard.
 
 The one thing that reaches the network is a scan: its barcode is looked up on
 Open Food Facts and the answer shown on a review form before anything is saved,
