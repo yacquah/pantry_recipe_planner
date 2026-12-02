@@ -1,0 +1,141 @@
+import XCTest
+
+/// The Stored in question on the manual form, driven the way a person would.
+///
+/// The rules behind it — what is suggested for which Keeps, and that a tap
+/// sticks — are checked in milliseconds by `StoredInTests`. What only a
+/// running app can show is the wiring: that the chips are on the form, that
+/// the picker really moves them, that a tapped chip really stays, and that
+/// Save puts the item where the Add tab can show it.
+final class AddUITests: XCTestCase {
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    // MARK: Helpers
+
+    /// The Add tab's manual form, open.
+    @MainActor
+    private func openManualForm() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launch()
+
+        app.tabBars.buttons["Add"].tap()
+        app.buttons["Enter by hand"].tap()
+        XCTAssertTrue(app.navigationBars["Enter by hand"].waitForExistence(timeout: 5))
+        return app
+    }
+
+    /// One of the three Stored in chips: "fridge", "freezer" or "cupboard".
+    @MainActor
+    private func chip(_ place: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons["stored-in-\(place)"]
+    }
+
+    /// Whether a chip carries the "Recommended" label. It is the chip's
+    /// accessibility value, which is also what VoiceOver reads after the name.
+    @MainActor
+    private func isRecommended(_ chip: XCUIElement) -> Bool {
+        (chip.value as? String) == "Recommended"
+    }
+
+    /// Chooses an answer to Keeps, and waits for the suggestion to move to
+    /// `place` — which is how the test knows the choice took.
+    ///
+    /// Checked rather than assumed, as in `PantryUITests`: on a loaded
+    /// simulator a tap on a menu item can land while the menu is still
+    /// opening, close it, and choose nothing. One more go before failing.
+    @MainActor
+    private func chooseKeeps(_ option: String, in app: XCUIApplication, recommending place: String) {
+        let target = chip(place, in: app)
+        for attempt in 1...2 {
+            app.buttons["capture-keeps"].tap()
+            let choice = app.buttons[option]
+            XCTAssertTrue(choice.waitForExistence(timeout: 5), "the Keeps menu offers \(option)")
+            choice.tap()
+            // A fresh expectation each time: one can only be waited on once.
+            let moved = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", "Recommended"), object: target)
+            if XCTWaiter.wait(for: [moved], timeout: 5) == .completed { return }
+            XCTAssertLessThan(attempt, 2, "choosing \(option) should recommend the \(place)")
+        }
+    }
+
+    // MARK: Tests
+
+    /// The manual form starts on "Doesn't really expire", which belongs in
+    /// the cupboard; Perishable belongs in the fridge. Nobody has tapped a
+    /// place, so the selection goes where the suggestion goes.
+    @MainActor
+    func testStoredInIsRecommendedAndFollowsKeeps() throws {
+        let app = openManualForm()
+
+        let cupboard = chip("cupboard", in: app)
+        let fridge = chip("fridge", in: app)
+        XCTAssertTrue(cupboard.waitForExistence(timeout: 5), "the form asks where it is stored")
+        XCTAssertTrue(chip("freezer", in: app).exists)
+        XCTAssertTrue(fridge.exists)
+
+        XCTAssertTrue(isRecommended(cupboard), "the cupboard is recommended to begin with")
+        XCTAssertTrue(cupboard.isSelected, "and preselected")
+        XCTAssertFalse(isRecommended(fridge))
+
+        chooseKeeps("Perishable", in: app, recommending: "fridge")
+        XCTAssertTrue(fridge.isSelected, "the selection follows the suggestion")
+        XCTAssertFalse(isRecommended(cupboard))
+        XCTAssertFalse(cupboard.isSelected)
+    }
+
+    /// Frozen peas: perishable, so the fridge is suggested, but they go in
+    /// the freezer. Changing Keeps afterwards moves the suggestion, not them.
+    @MainActor
+    func testAChosenPlaceStaysWhenKeepsChanges() throws {
+        let app = openManualForm()
+
+        chooseKeeps("Perishable", in: app, recommending: "fridge")
+
+        let freezer = chip("freezer", in: app)
+        freezer.tap()
+        XCTAssertTrue(freezer.isSelected, "a tap chooses the freezer")
+
+        chooseKeeps("Doesn't really expire", in: app, recommending: "cupboard")
+        XCTAssertTrue(freezer.isSelected, "the person's choice sticks")
+        XCTAssertFalse(chip("cupboard", in: app).isSelected,
+                       "the suggestion moved, but only its label did")
+    }
+
+    /// The end of the road: Save closes the form and the item is the first
+    /// thing under Recently added, filed where it was put.
+    @MainActor
+    func testSavingByHandShowsUnderRecentlyAdded() throws {
+        let app = openManualForm()
+        // Unique per run: the simulator keeps its data between runs, and an
+        // item from last time must not pass for this one.
+        let name = "UI test peas \(Int.random(in: 1000...9999))"
+
+        // Chips first, while the keyboard is still down and cannot cover them.
+        let freezer = chip("freezer", in: app)
+        XCTAssertTrue(freezer.waitForExistence(timeout: 5))
+        freezer.tap()
+        XCTAssertTrue(freezer.isSelected)
+
+        let field = app.textFields["Name"]
+        field.tap()
+        field.typeText(name)
+
+        let save = app.buttons["Save"]
+        XCTAssertTrue(save.isEnabled, "a name is all a capture needs")
+        save.tap()
+
+        XCTAssertTrue(app.navigationBars["Add"].waitForExistence(timeout: 5),
+                      "the form closes once the item has landed")
+
+        let recent = app.descendants(matching: .any)["recently-added"]
+        XCTAssertTrue(recent.waitForExistence(timeout: 5), "the Add tab lists what was added")
+        let row = recent.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "\(name) is under Recently added")
+        XCTAssertTrue(row.label.contains("Freezer"), "and says where it went: \(row.label)")
+    }
+}
