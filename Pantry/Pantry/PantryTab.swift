@@ -1,18 +1,41 @@
 import SwiftUI
 import PantryCore
 
-/// What is in the kitchen — led by what is about to go bad.
+/// What is in the kitchen: today's three questions on top, then the whole
+/// pantry as a grid of tiles you can cut by where things are kept.
 ///
-/// The mockup opens on quantity ("running out first"). This opens on expiry
-/// instead, because that is the question the app was built to answer and the
-/// one the reminders are wired to. Quantity gets the section below it, which
-/// is the same shape with the two swapped.
+/// The Today cards lead with expiry, because that is the question the app
+/// was built to answer and the one the reminders are wired to; running low
+/// and cooking sit beside it. Below them, "Your pantry" is every lot, by
+/// place — fridge, freezer, cupboard (ADR 012) — or only the ones with a
+/// question hanging over them (ADR 002).
+///
+/// Every tile opens its item's page. A long press offers what used to be the
+/// swipes: eat, bin, recount, opened, frozen. Swipes went with the list; a
+/// grid has nowhere to swipe, and a menu names each action instead of
+/// hiding three behind a gesture nobody discovers.
 struct PantryTab: View {
     let store: PantryStore
+
+    /// The stack's pages, so the long-press menu's "Open item" can push one
+    /// exactly as tapping the tile does.
+    @State private var path: [ItemRoute] = []
 
     /// Which lot is being acted on, and how. One piece of state rather than a
     /// boolean per action, so two sheets can never both think they are open.
     @State private var pending: PendingAction?
+    /// The same for opening and freezing, which ask a different question.
+    @State private var changing: PendingChange?
+    @State private var refusal: String?
+    @State private var showingReminders = false
+
+    @State private var shelf: PantryShelf = .all
+    @State private var sort: PantrySort = .alphabetical
+    @State private var query = ""
+    @State private var searching = false
+
+    /// The fresh green from the asset catalogue (see Theme.swift).
+    private static let accent = Color("AccentColor")
 
     struct PendingAction: Identifiable {
         let item: InventoryItem
@@ -20,234 +43,315 @@ struct PantryTab: View {
         var id: String { "\(item.lotId).\(action.rawValue)" }
     }
 
+    struct PendingChange: Identifiable {
+        let detail: LotDetail
+        let change: ItemDetailView.StateChange
+        var id: String { "\(detail.id).\(change.rawValue)" }
+    }
+
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Group {
                 if let message = store.errorMessage {
                     ProblemView(message: message)
                 } else if store.isEmpty {
                     EmptyPantryView { store.importStarterInventory() }
                 } else {
-                    list
+                    content
                 }
             }
+            .background(Theme.screenBackground)
             .navigationTitle("Pantry")
-            // Every row pushes an ItemRoute, and this turns one into the
+            .navigationSubtitle(Date.now.formatted(.dateTime.weekday(.wide).day().month(.wide)))
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Reminders",
+                           systemImage: store.notificationsRefused ? "bell.slash" : "bell") {
+                        showingReminders = true
+                    }
+                }
+                DefaultToolbarItem(kind: .search, placement: .topBarTrailing)
+            }
+            // The field stays out of sight until the magnifying glass asks
+            // for it, as in the design: the pantry is browsed far more often
+            // than it is searched. `.minimize` is what folds the field into
+            // that button, and the default item above puts the button beside
+            // the bell rather than at the bottom of the screen.
+            .searchable(text: $query, isPresented: $searching,
+                        placement: .toolbar, prompt: "Name or brand")
+            .searchToolbarBehavior(.minimize)
+            // Every tile pushes an ItemRoute, and this turns one into the
             // item's page. Attached here, outside the if/else above, so it
             // stays registered whatever the stack's root is showing — a
-            // destination declared inside the list would vanish with it.
+            // destination declared inside the grid would vanish with it.
             .navigationDestination(for: ItemRoute.self) { route in
                 ItemDetailView(store: store, lotId: route.lotId)
             }
             .sheet(item: $pending) { pending in
                 LedgerSheet(store: store, item: pending.item, action: pending.action)
             }
+            .sheet(item: $changing) { pending in
+                StateChangeSheet(store: store, detail: pending.detail, change: pending.change)
+            }
+            .sheet(isPresented: $showingReminders) {
+                ReminderList(store: store)
+            }
+            .alert("Couldn't save", isPresented: showingRefusal, presenting: refusal) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { message in
+                Text(message)
+            }
         }
+        // The accent green for every control on the tab, the pages it pushes
+        // and the sheets it opens, as the design draws them. On the stack
+        // itself, because a pushed page takes its environment from the stack,
+        // not from the root view inside it. And the asset's colour itself,
+        // not `Color.accentColor`: that one means "whatever UIKit's tint is
+        // here", which iOS 26 leaves unset on bar buttons and glass (so they
+        // draw in the label colour) and in long-press menus (so they draw
+        // system blue).
+        .tint(Self.accent)
     }
 
-    /// Eat, bin and recount, on every lot.
-    ///
-    /// Swipes on the list, not buttons on the item's page: these are the
-    /// gestures that happen while standing at a counter with one hand, and
-    /// burying them a tap deep is how a ledger stops being kept. The page a
-    /// row opens is for looking closer and putting facts right.
+    /// While a search is open the Today cards step aside: the question is
+    /// "where is it", and the answer is tiles.
+    private var isSearching: Bool {
+        searching || !query.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    private var content: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if isSearching {
+                    Text(searchSummary)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                } else {
+                    today
+                    pantryHeader
+                        .padding(.top, 8)
+                }
+                grid
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
+        }
+        .scrollDismissesKeyboard(.immediately)
+    }
+
+    // MARK: Today
+
     @ViewBuilder
-    private func actions(for item: InventoryItem) -> some View {
-        Button {
-            pending = PendingAction(item: item, action: .recount)
-        } label: {
-            Label("Recount", systemImage: LedgerAction.recount.symbol)
+    private var today: some View {
+        if let report = store.expiringSoon {
+            UseSoonCard(report: report, stock: store.stock)
         }
-        .tint(.blue)
-
-        Button {
-            pending = PendingAction(item: item, action: .waste)
-        } label: {
-            Label("Threw out", systemImage: LedgerAction.waste.symbol)
+        // Equal heights: each card fills the row, and the row is only as tall
+        // as the taller card needs.
+        HStack(alignment: .top, spacing: 12) {
+            RunningLowCard(stock: store.stock, lowest: store.runningLow.first)
+            CookTonightCard(recipes: store.recipes)
         }
-        .tint(.red)
-
-        Button {
-            pending = PendingAction(item: item, action: .eat)
-        } label: {
-            Label("Ate", systemImage: LedgerAction.eat.symbol)
-        }
-        .tint(.green)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var list: some View {
-        List {
-            if let soon = store.expiringSoon {
-                Section {
-                    SummaryCard(
-                        label: "Act soon",
-                        headline: soon.items.isEmpty
-                            ? "Nothing expiring in the next 3 days"
-                            : "\(soon.items.count) item\(soon.items.count == 1 ? "" : "s") to use up",
-                        tint: soon.items.isEmpty ? .green : .orange
-                    ) {
-                        // Rule 4: the count states what it could not assess.
-                        Text("\(soon.lotsTotal) lots · \(soon.notApplicable) don't expire · "
-                             + "\(soon.excludedUnknown) couldn't be assessed")
-                    }
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+    // MARK: Your pantry
 
-                    // A link by value, not by destination: the row only says
-                    // which lot, and the stack decides what to show for it.
-                    ForEach(soon.items, id: \.lotId) { item in
-                        NavigationLink(value: ItemRoute(lotId: Int64(item.lotId))) {
-                            ExpiryRow(item: item)
-                        }
+    private var pantryHeader: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("Your pantry")
+                    .font(.title3.bold())
+                    .accessibilityAddTraits(.isHeader)
+                needALook
+                Spacer(minLength: 4)
+                Menu {
+                    Picker("Sort", selection: $sort) {
+                        ForEach(PantrySort.allCases) { Text($0.menuTitle).tag($0) }
                     }
+                } label: {
+                    Label(sort.title, systemImage: "arrow.up.arrow.down")
+                        .font(.footnote.weight(.semibold))
                 }
-
-                if let next = store.alerts.first {
-                    Section {
-                        LabeledContent {
-                            Text(next.fireAt, format: .dateTime.day().month().year())
-                                .monospacedDigit()
-                        } label: {
-                            Text(next.item)
-                            Text("\(next.leadDays) day(s) before it needs using")
-                        }
-                    } header: {
-                        Text("Next reminder")
-                    } footer: {
-                        // Reports what iOS confirms it holds, not what was
-                        // planned — the two differ when permission is refused.
-                        if store.notificationsRefused {
-                            Text("Notifications are off, so nothing will be sent. "
-                                 + "Turn them on in Settings to be reminded.")
-                        } else {
-                            Text(store.scheduledCount == 1
-                                 ? "1 reminder scheduled."
-                                 : "\(store.scheduledCount) reminders scheduled.")
-                        }
-                    }
-                }
+                .accessibilityLabel("Sort, \(sort.menuTitle)")
+                .accessibilityIdentifier("sort")
             }
 
-            if !store.runningLow.isEmpty {
-                Section {
-                    ForEach(store.runningLow) { item in
-                        NavigationLink(value: ItemRoute(lotId: item.lotId)) {
-                            StockRow(item: item)
-                        }
-                        .swipeActions(edge: .trailing) { actions(for: item) }
-                    }
-                } header: {
-                    Text("Running low")
-                } footer: {
-                    Text("Lots whose quantity has never been recorded are not "
-                         + "ranked here — they appear under Needs attention.")
-                }
-            }
+            FilterChips(chips: chips, selection: $shelf)
 
-            if !store.needsAttention.isEmpty {
-                Section {
-                    ForEach(store.needsAttention) { item in
-                        NavigationLink(value: ItemRoute(lotId: item.lotId)) {
-                            LabeledContent {
-                                Image(systemName: "questionmark.circle")
-                                    .foregroundStyle(.orange)
-                            } label: {
-                                Text(item.name)
-                                Text(item.attentionReason ?? "")
-                            }
-                        }
-                    }
-                } header: {
-                    Text("Needs attention")
-                } footer: {
-                    // ADR 001's distinction, made visible: these are questions
-                    // to resolve, not alerts. Nothing here will interrupt you.
-                    Text("Questions the app can't answer. None of these send a "
-                         + "notification — there's nothing to act on yet.")
-                }
+            // Rule 4: the three places add up to All, or the screen says
+            // what is missing from them. Only lots from before places were
+            // recorded can be, and each is a question.
+            let unplaced = PantryGrid.unplaced(store.stock)
+            if unplaced > 0 {
+                Label("Where \(unplaced == 1 ? "is 1" : "are \(unplaced)") kept? "
+                      + "No place recorded — counted under All only.",
+                      systemImage: "questionmark.circle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(StatusTone.question.color)
             }
+        }
+    }
 
-            Section("Everything") {
-                ForEach(store.stock) { item in
-                    NavigationLink(value: ItemRoute(lotId: item.lotId)) {
-                        StockRow(item: item)
-                    }
-                    .swipeActions(edge: .trailing) { actions(for: item) }
+    private var chips: [FilterChip<PantryShelf>] {
+        [FilterChip(value: .all, title: "All", count: store.stock.count)]
+            + StorageLocation.allCases.map { place in
+                FilterChip(value: .place(place), title: place.label,
+                           count: PantryGrid.count(store.stock, on: .place(place)))
+            }
+    }
+
+    /// ADR 002: a flag is surfaced, not just stored. The purple pill says how
+    /// many lots have a question hanging over them, and shows just those —
+    /// tapped again, everything comes back.
+    @ViewBuilder
+    private var needALook: some View {
+        let count = PantryGrid.count(store.stock, on: .needsALook)
+        if count > 0 {
+            let selected = shelf == .needsALook
+            Button {
+                shelf = selected ? .all : .needsALook
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: selected ? "checkmark" : "questionmark")
+                        .font(.caption2.weight(.heavy))
+                    Text("\(count) need\(count == 1 ? "s" : "") a look")
+                }
+                .font(.caption.weight(.bold))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .foregroundStyle(selected ? .white : StatusTone.question.color)
+                .background(selected ? StatusTone.question.color
+                                     : StatusTone.question.color.opacity(0.15),
+                            in: .capsule)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("filter-need-a-look")
+        }
+    }
+
+    private var visible: [InventoryItem] {
+        PantryGrid.visible(store.stock, shelf: shelf, query: isSearching ? query : "", sort: sort)
+    }
+
+    private var searchSummary: String {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return "Everything in the pantry, by name or brand" }
+        let count = visible.count
+        return count == 0 ? "Nothing called “\(trimmed)”"
+                          : "\(TodaySummary.plural(count, "match", "matches")) for “\(trimmed)”"
+    }
+
+    @ViewBuilder
+    private var grid: some View {
+        let items = visible
+        if items.isEmpty && !isSearching {
+            Text(emptyShelf)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 24)
+        } else {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
+                                GridItem(.flexible(), spacing: 12)],
+                      spacing: 12) {
+                ForEach(items) { item in
+                    tile(item)
                 }
             }
         }
     }
-}
 
-// MARK: - Rows
-
-/// One lot, with how much is left and when it goes.
-struct StockRow: View {
-    let item: InventoryItem
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(item.name)
-                Spacer(minLength: 12)
-                QuantityText(item: item)
-                    .font(.subheadline)
-            }
-            RemainingBar(fraction: item.remainingFraction)
-            if let date = item.effectiveDate {
-                Text(date).font(.caption).foregroundStyle(.secondary)
-            }
+    private var emptyShelf: String {
+        switch shelf {
+        case .all:              "Nothing in the pantry."
+        case .place(let place): "Nothing in the \(place.label.lowercased())."
+        case .needsALook:       "Nothing needs a look."
         }
-        .padding(.vertical, 2)
     }
-}
 
-/// One dated lot. Never a bare date — a date the app worked out and one a
-/// human read off a label look identical unless you say which it is, and that
-/// ambiguity is what ADR 001 exists to prevent.
-struct ExpiryRow: View {
-    let item: ExpiryItem
+    /// One tile: a link to the item, with the long-press menu.
+    ///
+    /// Read by VoiceOver as one button named after the food, with the amount
+    /// and the badge as its value. A link is already one element; naming it
+    /// replaces the run-together text of everything drawn inside it.
+    private func tile(_ item: InventoryItem) -> some View {
+        let tile = PantryTile(item: item)
+        return NavigationLink(value: ItemRoute(lotId: item.lotId)) {
+            tile
+        }
+        .buttonStyle(.plain)
+        .contentShape(.contextMenuPreview,
+                      .rect(cornerRadius: Theme.Radius.tile, style: .continuous))
+        .contextMenu { menu(for: item) }
+        .accessibilityLabel(item.name)
+        .accessibilityValue(tile.accessibilitySummary)
+        .accessibilityIdentifier("tile-\(item.name)")
+    }
 
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.item)
-                Text(provenance)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+    // MARK: The long-press menu
 
-            Spacer(minLength: 12)
-
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(item.effectiveDate.isEmpty ? "—" : item.displayDate)
-                    .monospacedDigit()
-                if item.shouldPush {
-                    Label("alerts", systemImage: "bell.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
+    /// Eat, bin and recount, on every lot — the gestures that close the loop,
+    /// without which food goes into the ledger and never comes out. Then the
+    /// two things that change how it keeps, and the way to its page.
+    @ViewBuilder
+    private func menu(for item: InventoryItem) -> some View {
+        Section {
+            ForEach(LedgerAction.allCases) { action in
+                Button(action.title, systemImage: action.symbol,
+                       role: action == .waste ? .destructive : nil) {
+                    pending = PendingAction(item: item, action: action)
                 }
             }
-            .font(.subheadline)
         }
-        .padding(.vertical, 2)
+        // Offered only when not already so: opening an opened jar again
+        // would say nothing new. Undoing either is on the item's page.
+        Section {
+            if item.isOpened != true {
+                Button("I opened it", systemImage: "lock.open") { change(item, .opened) }
+            }
+            if item.isFrozen != true {
+                Button("I froze it", systemImage: "snowflake") { change(item, .frozen) }
+            }
+        }
+        Section {
+            Button("Open item", systemImage: "arrow.up.forward.app") {
+                path.append(ItemRoute(lotId: item.lotId))
+            }
+        }
     }
 
-    private var provenance: String {
-        Self.provenance(source: item.source, kind: item.kind)
+    /// Opening or freezing from the menu asks exactly what the item page
+    /// asks, with the same sheet — which needs the lot's full detail, read
+    /// now rather than kept for every tile.
+    ///
+    /// Freezing one of something has no question to ask, so it happens at
+    /// once, as the page's "I froze it" does.
+    private func change(_ item: InventoryItem, _ change: ItemDetailView.StateChange) {
+        guard let detail = store.detail(lotId: item.lotId) else {
+            refuse()
+            return
+        }
+        if change == .frozen && !detail.canSplit {
+            if !store.markFrozen(lot: detail.id, quantity: nil) { refuse() }
+        } else {
+            changing = PendingChange(detail: detail, change: change)
+        }
     }
 
-    /// Where a date came from, in words. Static so the item screen says it
-    /// in exactly the same words as this row — two phrasings of one fact
-    /// would read as two different facts.
-    static func provenance(source: String, kind: String?) -> String {
-        switch source {
-        case "label":          return "from the label" + (kind.map { " · \($0.replacingOccurrences(of: "_", with: " "))" } ?? "")
-        case "not_applicable": return "does not expire"
-        case "unknown":        return "no date, and none can be worked out"
-        default:               return "worked out from " + source
-                                        .replacingOccurrences(of: "derived_", with: "")
-        }
+    /// Shows why a change from the menu didn't land, and clears it from the
+    /// store at once, so it never turns the grid into the "could not be
+    /// opened" screen meant for a database that won't open.
+    private func refuse() {
+        refusal = store.errorMessage ?? "The pantry's database isn't open."
+        store.dismissError()
+    }
+
+    private var showingRefusal: Binding<Bool> {
+        Binding(get: { refusal != nil }, set: { if !$0 { refusal = nil } })
     }
 }
 
@@ -264,7 +368,7 @@ struct EmptyPantryView: View {
                  + "against real data.")
         } actions: {
             Button("Import starter inventory", action: importStarter)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
         }
     }
 }
