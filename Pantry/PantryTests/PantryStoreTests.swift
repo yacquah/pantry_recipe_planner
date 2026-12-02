@@ -491,6 +491,53 @@ struct PantryStoreTests {
         }
     }
 
+    // MARK: - Where it is kept
+
+    /// ADR 012. The starter pantry gets its places on import, and moving a
+    /// lot in or out of the freezer changes whether it is frozen — and so
+    /// its date — in the same step.
+    @Test("moving a lot lands, and the freezer and frozen move together")
+    func setStoredIn() throws {
+        try withStore { store in
+            store.importStarterInventory()
+            #expect(store.stock.allSatisfy { $0.location != nil }, "every starter lot has a place")
+
+            let wings = try lot(store, "Chicken wing pieces")
+            #expect(wings.location == .freezer)
+            #expect(wings.isFrozen == true)
+
+            #expect(store.setStoredIn(lot: wings.lotId, location: .fridge))
+            let moved = try lot(store, "Chicken wing pieces")
+            #expect(moved.location == .fridge)
+            #expect(moved.isFrozen == false)
+            // Not frozen any more, so the frozen shelf life no longer applies.
+            // Nobody ever recorded whether the starter bag is open, so there
+            // is no fresh shelf life to use instead: the date becomes unknown
+            // and the lot asks for attention, rather than being given a
+            // sealed bag's three days on a guess.
+            #expect(moved.expirySource == "unknown")
+            #expect(moved.needsAttention)
+
+            #expect(store.setStoredIn(lot: wings.lotId, location: .freezer))
+            #expect(try lot(store, "Chicken wing pieces").expirySource == "derived_frozen")
+
+            #expect(store.setStoredIn(lot: 999, location: .cupboard) == false)
+            #expect(store.errorMessage?.contains("no lot with id 999") == true)
+        }
+    }
+
+    @Test("the store passes the recommendation through, fallback flag and all")
+    func recommendedLocation() {
+        withStore { store in
+            #expect(store.recommendedLocation(shelfLifeClass: "perishable", isOpened: false,
+                                              isFrozen: false).location == .fridge)
+            let unsure = store.recommendedLocation(shelfLifeClass: nil, isOpened: false,
+                                                   isFrozen: false)
+            #expect(unsure.location == .cupboard)
+            #expect(unsure.isFallback)
+        }
+    }
+
     // MARK: - Barcodes
 
     /// The Cheerios box from PantryCore's own tests: printed as the 12-digit

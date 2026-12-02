@@ -382,10 +382,39 @@ final class PantryStore {
         correct { try Corrections(db: $0).clearOpened(lotId: lot) }
     }
 
-    /// Undoes "frozen" tapped by mistake.
+    /// Undoes "frozen" tapped by mistake. The lot also leaves the freezer,
+    /// for where the rule recommends now — see `Corrections.clearFrozen`.
     @discardableResult
     func clearFrozen(lot: Int64) -> Bool {
         correct { try Corrections(db: $0).clearFrozen(lotId: lot) }
+    }
+
+    // MARK: - Where it is kept
+
+    /// Moves the whole lot to `location` (ADR 012).
+    ///
+    /// Typed, so a screen cannot send a place the engine would refuse. The
+    /// freezer is also a state: moving a lot in marks it frozen and moving it
+    /// out marks it not frozen, which changes its date — so the item page
+    /// should re-read the lot after this, as it does after any change.
+    @discardableResult
+    func setStoredIn(lot: Int64, location: StorageLocation) -> Bool {
+        correct {
+            try Corrections(db: $0).setStoredIn(lotId: lot, location: location.rawValue)
+        }
+    }
+
+    /// The place to preselect on a form, and whether it is only a fallback —
+    /// see `LocationRecommendation.recommended`.
+    ///
+    /// A passthrough, so screens ask the store rather than reaching into
+    /// PantryCore for this one rule. Needs no database: it is worked out from
+    /// the three facts given, and changes as the form's Keeps changes.
+    func recommendedLocation(
+        shelfLifeClass: String?, isOpened: Bool, isFrozen: Bool
+    ) -> LocationRecommendation {
+        LocationRecommendation.recommended(
+            shelfLifeClass: shelfLifeClass, isOpened: isOpened, isFrozen: isFrozen)
     }
 
     /// Forgets the last error, once a screen has shown it where it belongs.

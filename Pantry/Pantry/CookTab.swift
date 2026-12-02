@@ -28,7 +28,7 @@ struct CookTab: View {
                     list
                 }
             }
-            .navigationTitle("Cook tonight")
+            .navigationTitle("Recipes")
             .sheet(item: $planning) { plan in
                 CookSheet(store: store, plan: plan)
             }

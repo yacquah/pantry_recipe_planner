@@ -18,7 +18,7 @@ final class PantryUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        for tab in ["Pantry", "Cook", "Add"] {
+        for tab in ["Pantry", "Recipes", "Add"] {
             XCTAssertTrue(
                 app.tabBars.buttons[tab].waitForExistence(timeout: 5),
                 "the \(tab) tab should be reachable"
@@ -34,8 +34,8 @@ final class PantryUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Pantry"].waitForExistence(timeout: 5),
                       "the app opens on the pantry")
 
-        app.tabBars.buttons["Cook"].tap()
-        XCTAssertTrue(app.navigationBars["Cook tonight"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["Recipes"].tap()
+        XCTAssertTrue(app.navigationBars["Recipes"].waitForExistence(timeout: 5))
 
         app.tabBars.buttons["Add"].tap()
         XCTAssertTrue(app.navigationBars["Add"].waitForExistence(timeout: 5))

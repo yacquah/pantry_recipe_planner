@@ -136,11 +136,11 @@ prove.
 
 | Where | Framework | Covers | Command |
 |---|---|---|---|
-| `core/Tests/PantryCoreTests/` | Swift Testing | 132 tests, 23 suites — every rule, including barcode keys, label sizes, the lookup and corrections | `swift test --package-path core` |
-| `Pantry/PantryTests/` | Swift Testing | 44 tests — the store (opening, migrating, every write path, corrections, barcode lookups), the double-scan guard, the scan box's geometry | `xcodebuild test … -only-testing:PantryTests` |
+| `core/Tests/PantryCoreTests/` | Swift Testing | 158 tests, 26 suites — every rule, including barcode keys, label sizes, the lookup, corrections and where food is kept | `swift test --package-path core` |
+| `Pantry/PantryTests/` | Swift Testing | 74 tests — the store (opening, migrating, every write path, corrections, barcode lookups, moving a lot), the double-scan guard, the scan box's geometry, and the design system's expiry badge, icons and symbol names | `xcodebuild test … -only-testing:PantryTests` |
 | `Pantry/PantryUITests/` | XCTest | Tab wiring, the capture sheet, the swipe gestures, correcting an item from its page — 6 tests, plus a launch test that runs in four configurations | `xcodebuild test … -only-testing:PantryUITests` |
 
-A full app run is 54 test runs.
+A full app run is 84 test runs.
 
 None of these touch the network. The Open Food Facts tests replay responses
 recorded byte for byte from the live server — Nutella, Cheerios, and a miss —

@@ -5,7 +5,9 @@ import PantryCore
 /// can I cook, and how do I put something in.
 ///
 /// A plain `TabView`: iOS 26 gives the standard bar its Liquid Glass for
-/// free, and hand-rolling one would be work to undo.
+/// free, and hand-rolling one would be work to undo. The middle tab is
+/// "Recipes" rather than "Cook": the redesign makes it where recipes live,
+/// of which "what can I cook tonight" is the first question asked there.
 ///
 /// The pieces every screen shares — cards, tiles, badges, chips, the bar and
 /// the quantity — live in DesignSystem/, with the colours and shapes they
@@ -18,7 +20,7 @@ struct ContentView: View {
             Tab("Pantry", systemImage: "basket") {
                 PantryTab(store: store)
             }
-            Tab("Cook", systemImage: "fork.knife") {
+            Tab("Recipes", systemImage: "fork.knife") {
                 CookTab(store: store)
             }
             Tab("Add", systemImage: "viewfinder") {
