@@ -53,8 +53,16 @@ final class PantryUITests: XCTestCase {
         app.launch()
 
         let importButton = app.buttons["Import starter inventory"]
-        if importButton.waitForExistence(timeout: 3) {
+        guard importButton.waitForExistence(timeout: 3) else { return app }
+
+        // Tapped until it goes. On a freshly cloned simulator the first
+        // launch can still be settling when the button appears, and a tap
+        // that lands too early does nothing at all — after which every row
+        // the test goes looking for is simply missing, and the failure reads
+        // as a broken list rather than a lost tap.
+        for _ in 0..<3 {
             importButton.tap()
+            if importButton.waitForNonExistence(timeout: 5) { break }
         }
         return app
     }
