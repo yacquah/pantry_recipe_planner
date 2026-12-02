@@ -15,11 +15,41 @@ final class AddUITests: XCTestCase {
 
     // MARK: Helpers
 
+    /// Launches with the starter inventory present, as `PantryUITests` does.
+    ///
+    /// Not for these tests' sake but for the ones that run after them. The
+    /// simulator keeps its data between tests, `PantryUITests` imports the
+    /// starter pantry only while the pantry is empty, and its tests go
+    /// looking for Honey. If these ran first and saved an item into an empty
+    /// pantry, the import would never be offered and Honey would never come
+    /// — three failures in another file, caused here. Importing first means
+    /// the order the suites run in cannot matter.
+    @MainActor
+    private func launchWithData() -> XCUIApplication {
+        // Upright, whatever the last test left. The launch test runs once
+        // per orientation and can leave the simulator on its side, and in
+        // landscape the Stored in chips sit below the fold, where a tap
+        // lands on nothing — a failure that looks like a dead button.
+        XCUIDevice.shared.orientation = .portrait
+
+        let app = XCUIApplication()
+        app.launch()
+
+        let importButton = app.buttons["Import starter inventory"]
+        guard importButton.waitForExistence(timeout: 3) else { return app }
+        // Tapped until it goes, for the reason PantryUITests gives: a tap
+        // that lands while a fresh launch is still settling does nothing.
+        for _ in 0..<3 {
+            importButton.tap()
+            if importButton.waitForNonExistence(timeout: 5) { break }
+        }
+        return app
+    }
+
     /// The Add tab's manual form, open.
     @MainActor
     private func openManualForm() -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchWithData()
 
         app.tabBars.buttons["Add"].tap()
         app.buttons["Enter by hand"].tap()
