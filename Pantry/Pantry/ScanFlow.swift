@@ -180,19 +180,29 @@ struct ScanFlow: View {
     /// stay inside the safe area, clear of the notch and the home indicator.
     private var cameraLayer: some View {
         ZStack {
-            BarcodeScanner(
-                isRunning: cameraShouldRun,
-                onSighting: sighted,
-                onLeftFrame: { raw, symbology in
-                    if let key = Barcode.normalize(raw, symbology: symbology) {
-                        scanGuard.leftFrame(key)
-                    }
-                },
-                onUnavailable: {
-                    setTorch(false)
-                    input = .keyboard(.unavailable)
+            // One reading of the screen's size feeds both the outline and the
+            // scanner's reading area, so ScanWindow is asked once and the box
+            // you aim at is exactly the box that gets read.
+            GeometryReader { geometry in
+                let window = ScanWindow.rect(in: geometry.size)
+                ZStack {
+                    BarcodeScanner(
+                        isRunning: cameraShouldRun,
+                        regionOfInterest: window,
+                        onSighting: sighted,
+                        onLeftFrame: { raw, symbology in
+                            if let key = Barcode.normalize(raw, symbology: symbology) {
+                                scanGuard.leftFrame(key)
+                            }
+                        },
+                        onUnavailable: {
+                            setTorch(false)
+                            input = .keyboard(.unavailable)
+                        }
+                    )
+                    ScanWindowOverlay(screen: geometry.size, window: window, showsHint: !typing)
                 }
-            )
+            }
             .ignoresSafeArea()
 
             statusOverlay
@@ -607,6 +617,9 @@ extension BarcodeDraft: Identifiable {
 /// a value that is rebuilt constantly and cannot be.
 struct BarcodeScanner: UIViewControllerRepresentable {
     var isRunning: Bool
+    /// The only part of the picture codes are read from, in this view's own
+    /// coordinates — `ScanWindow`'s box. Empty means not laid out yet.
+    var regionOfInterest: CGRect
     var onSighting: (String, Barcode.Symbology) -> Void
     var onLeftFrame: (String, Barcode.Symbology) -> Void
     var onUnavailable: () -> Void
@@ -636,6 +649,13 @@ struct BarcodeScanner: UIViewControllerRepresentable {
         // The closures capture the current view's state, so the coordinator
         // needs the newest copy every time SwiftUI rebuilds this value.
         context.coordinator.parent = self
+
+        // nil, not an empty rectangle, until there is a real box: VisionKit
+        // reads nil as "the whole picture", and an empty region as nowhere.
+        let region = regionOfInterest.isEmpty ? nil : regionOfInterest
+        if scanner.regionOfInterest != region {
+            scanner.regionOfInterest = region
+        }
 
         if isRunning, !scanner.isScanning {
             do {
@@ -763,6 +783,47 @@ enum Torch {
             }
         }
         return nil
+    }
+}
+
+/// The dimmed screen with a clear box cut out of it: where to aim.
+private struct ScanWindowOverlay: View {
+    let screen: CGSize
+    let window: CGRect
+    var showsHint: Bool
+
+    var body: some View {
+        if !window.isEmpty {
+            ZStack {
+                // Even-odd fill: the screen-sized rectangle and the box
+                // overlap only inside the box, and even-odd leaves overlaps
+                // unfilled — so one shape draws the dimming with a hole in it.
+                Path { path in
+                    path.addRect(CGRect(origin: .zero, size: screen))
+                    path.addRoundedRect(
+                        in: window,
+                        cornerSize: CGSize(width: ScanWindow.cornerRadius, height: ScanWindow.cornerRadius)
+                    )
+                }
+                .fill(.black.opacity(0.5), style: FillStyle(eoFill: true))
+
+                RoundedRectangle(cornerRadius: ScanWindow.cornerRadius)
+                    .stroke(.white, lineWidth: 3)
+                    .frame(width: window.width, height: window.height)
+                    .position(x: window.midX, y: window.midY)
+
+                if showsHint {
+                    Text("Fit the barcode in the box")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .shadow(radius: 2)
+                        .position(x: window.midX, y: window.maxY + 28)
+                }
+            }
+            // Drawing only. Touches go through to the camera underneath,
+            // where pinch-to-zoom lives.
+            .allowsHitTesting(false)
+        }
     }
 }
 
