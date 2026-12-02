@@ -8,6 +8,12 @@ import PantryCore
 /// are exact and are not offered for editing — you did not use 2.4 noodle
 /// packs — while measurables are, because 400 g of rice out of a bag is a
 /// guess until somebody weighs it.
+///
+/// Restyled with the redesign but deliberately not redesigned: the same
+/// sections, labels and rule for when "Cook it" is allowed. What changed is
+/// that each line carries its food's icon, as it does everywhere else, and
+/// an amount that can be typed over looks like it — green, on a tinted pill —
+/// so the one editable thing on the sheet does not pass for a label.
 struct CookSheet: View {
     let store: PantryStore
     let plan: CookPlan
@@ -61,6 +67,11 @@ struct CookSheet: View {
                         store.cook(edited)
                         dismiss()
                     }
+                    // Green, like Cook this on the page that opened the
+                    // sheet: the same action, finished. Prominent glass takes
+                    // the accent colour, and greys out by itself when the
+                    // plan has problems and the button is disabled.
+                    .buttonStyle(.glassProminent)
                     .disabled(!plan.isSatisfiable)
                 }
             }
@@ -100,7 +111,13 @@ private struct DrawRow: View {
     private var isCountable: Bool { draw.unit == "count" }
 
     var body: some View {
-        HStack {
+        HStack(spacing: 12) {
+            // The draw knows its name and unit but not how the food keeps,
+            // which is enough for ItemIcon: the name decides most icons, and
+            // the unit settles the rest.
+            IconTile(ItemIcon(name: draw.productName, shelfLifeClass: nil, baseUnit: draw.unit),
+                     size: 34)
+
             VStack(alignment: .leading, spacing: 2) {
                 Text(draw.productName)
                 Text(draw.precision)
@@ -119,7 +136,12 @@ private struct DrawRow: View {
                     .keyboardType(.decimalPad)
                     .multilineTextAlignment(.trailing)
                     .monospacedDigit()
-                    .frame(maxWidth: 90)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.tint)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.accentColor.opacity(0.12), in: .capsule)
+                    .frame(maxWidth: 96)
                 Text(draw.unit)
                     .foregroundStyle(.secondary)
             }
