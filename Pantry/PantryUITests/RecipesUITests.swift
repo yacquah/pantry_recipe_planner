@@ -26,6 +26,13 @@ final class RecipesUITests: XCTestCase {
     /// saves.
     @MainActor
     private func launchWithData() -> XCUIApplication {
+        // Upright, whatever the last test left. The launch test runs once
+        // per orientation and can leave the simulator on its side, and in
+        // landscape the first tile sits above the fold, where a tap lands
+        // on nothing — "Activation point invalid", which reads like a bug
+        // in the tab rather than in the test's starting position.
+        XCUIDevice.shared.orientation = .portrait
+
         let app = XCUIApplication()
         app.launch()
 

@@ -10,7 +10,7 @@ whoever is building the thing, not for someone browsing it.
 
 ## Where things stand
 
-Design is settled: the spec, thirteen decision records and the schema are done.
+Design is settled: the spec, fourteen decision records and the schema are done.
 The engine is complete. The app is three tabs and can both read and write.
 
 **The loop is closed** — food can be added, be reminded about, be cooked, and
@@ -35,8 +35,17 @@ Tesco bag counts when the Tilda one runs out. Each add form has a "Counts as"
 row, which fills itself in only when the whole cleaned-up name is a food you
 already have; a partial match ("Coconut Milk" ending in "Milk") is offered
 as a chip and never applied by itself. The item's edit sheet re-links, and
-the picker renames a food everywhere at once. Writing recipes in the app is
-the next PR; until then the four sample recipes are the only ones.
+the picker renames a food everywhere at once.
+
+**Recipes are written on the phone** (ADR 014). The Recipes tab's + opens an
+editor: name, servings, ingredient lines picked or typed as new foods, and
+method & notes. Edit and Delete live on each recipe's page; deleting hides,
+so the history keeps the name. The cook sheet asks how many it's for,
+scales and rounds every amount (whole units, half up, never below one), and
+records either the recipe's amounts or what was really used — 0 leaves an
+ingredient out — re-checking stock inside the write. Recipes you can cook
+that use food due within three days lead the tab, under an orange "Use
+soon" badge.
 
 ### What the engine answers
 
@@ -53,6 +62,7 @@ the next PR; until then the four sample recipes are the only ones.
 | Barcode keys, label sizes, and what Open Food Facts proposes (ADR 010) | `pantry lookup BARCODE` |
 | Corrections: product facts, label dates, opening and freezing, lot splits (ADR 011) | `Corrections` — the app only; no CLI command yet |
 | Ingredients: what a product counts as, every brand of one food together (ADR 013) | `Ingredients`; `pantry capture` links by the suggestion's default |
+| Recipes: written, edited, hidden; cooked for any number, with typed amounts (ADR 014) | `Recipes`, `Consumption.planCook(recipeId:servings:overrides:)` — the app only; `pantry cook` plans at the recipe's own servings |
 
 ### Three refusals the UI makes
 
@@ -130,11 +140,12 @@ All the same rule, and all easy to undo by accident later:
       `v_piece_weight` as tier 1 of ADR 004's chain and written *only* by the
       starter seed. Nothing in the CLI or the app can record a weighing, so
       spec §4's "weigh the whole lot" step does not exist.
-- [ ] **Adding recipes in the app.** Four are seeded; there is no editor.
-      Half done: PR 1 (ingredients, ADR 013) is in. PR 2 is the editor, the
-      cook sheet's servings and "used different amounts", recipes that use
-      food due soon ranked first, and migration 008 rebuilding `recipe`
-      with foreign keys switched off.
+- [x] **Adding recipes in the app.** Two PRs on 10 December. Ingredients
+      first (ADR 013), so every brand of a food counts; then the editor,
+      Edit and Delete, cooking for more or fewer with "used different
+      amounts", and recipes that use food due soon ranked first (ADR 014).
+      Migration 008 rebuilds `recipe` with foreign keys switched off — the
+      trap that needed is written up in ADR 009's second addendum.
 - [ ] **A shelf-life hint from Open Food Facts.** A new product's Keeps field
       starts at "Not sure yet". Open Food Facts' categories could suggest a
       class — maybe. It would be a hint on the form, under the same
@@ -163,11 +174,11 @@ prove.
 
 | Where | Framework | Covers | Command |
 |---|---|---|---|
-| `core/Tests/PantryCoreTests/` | Swift Testing | 201 tests, 34 suites — every rule, including barcode keys, label sizes, the lookup, corrections, where food is kept, ingredients across brands, and migration 007 on a populated v6 database | `swift test --package-path core` |
-| `Pantry/PantryTests/` | Swift Testing | 139 tests — the store (opening, migrating, every write path, corrections, barcode lookups, moving a lot, linking and renaming ingredients), the double-scan guard, the scan box's geometry, the design system's expiry badge, icons and symbol names, the Pantry shelf's chips, search and sorting, the Today cards' sentences, the Recipes tab's wording, Stored in following Keeps, and the "Counts as" row's rules | `xcodebuild test … -only-testing:PantryTests` |
-| `Pantry/PantryUITests/` | XCTest | Tab wiring, the capture sheet, the long-press menu, filtering by place, correcting an item from its page, the Recipes tiles and pages, the Stored in question, "Counts as" following the name — 14 tests, plus a launch test that runs in four configurations | `xcodebuild test … -only-testing:PantryUITests` |
+| `core/Tests/PantryCoreTests/` | Swift Testing | 218 tests, 38 suites — every rule, including barcode keys, label sizes, the lookup, corrections, where food is kept, ingredients across brands, writing and cooking recipes, and migrations 007 and 008 on a populated v6 database | `swift test --package-path core` |
+| `Pantry/PantryTests/` | Swift Testing | 162 tests — the store (opening, migrating, every write path, corrections, barcode lookups, moving a lot, linking and renaming ingredients), the double-scan guard, the scan box's geometry, the design system's expiry badge, icons and symbol names, the Pantry shelf's chips, search and sorting, the Today cards' sentences, the Recipes tab's wording, Stored in following Keeps, the "Counts as" row's rules, the recipe editor's rules, and the cook sheet's overrides and wording | `xcodebuild test … -only-testing:PantryTests` |
+| `Pantry/PantryUITests/` | XCTest | Tab wiring, the capture sheet, the long-press menu, filtering by place, correcting an item from its page, the Recipes tiles and pages, the Stored in question, "Counts as" following the name, a recipe written, edited and deleted, a cook for three with one amount changed — 16 tests, plus a launch test that runs in four configurations | `xcodebuild test … -only-testing:PantryUITests` |
 
-A full app run is 157 test runs. Run the UI tests with
+A full app run is 182 test runs. Run the UI tests with
 `-parallel-testing-enabled NO`: on this machine parallel clones have hung, and
 the suites import the starter pantry only into an empty one, so their order
 matters.
@@ -339,6 +350,14 @@ was coded until the ambiguity was gone.
 | Three review rounds before any code | A name-string join became an `ingredient` table (ADR 013); the end-of-name match became "fill in only a whole match"; `name_key()` stayed out of the schema; the recipe-table rebuild moved to its own PR because `defer_foreign_keys` would have let `ON DELETE CASCADE` wipe every recipe line |
 | Migration 007, and a backup before every migration | One food per cleaned name, every product linked, recipe lines merged by food; the runner copies the database beside itself first and stops if it can't (ADR 009 addendum). Tested on a populated v6 fixture: balances and cooking history identical before and after; checks 158 → 201 |
 | "Counts as" on every add and edit form | Whole match filled in, partial match a chip, the picker searches either way round and renames a food everywhere |
+
+**Recipes in the app — 10 December**
+
+| Milestone | What it settled |
+|---|---|
+| Migration 008, with foreign keys off | `recipe` rebuilt with a name key, required servings, notes and `archived_at`; the runner gained a mode for rebuilding a table others point at (ADR 009, addendum 2). Rehearsed on a copy of the phone's database: every recipe line and cook identical |
+| The engine for writing and cooking | Create, update and delete-as-hide in one transaction each; servings scale and round to whole units; a typed amount is measured and 0 leaves an ingredient out; cooking re-checks stock inside the write; food due soon ranks cookable recipes first (ADR 014); checks 201 → 218 |
+| Two screens built in parallel from signed-off wireframes | The editor and recipe page on one branch, the cook sheet on another, each by an agent on its own simulator; merged by replaying commits, with no conflicts because each owned its files. Yaw picked cook sheet A and the "Use soon" badge from rendered options |
 
 ---
 
