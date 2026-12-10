@@ -38,6 +38,10 @@ struct CookSheet: View {
     /// untouched line keep following the servings while a typed one stays
     /// put: "What you used" is an amount, not a proportion.
     @State private var typed: [Int64: String] = [:]
+    /// The line being typed in. The decimal pad has no return key, so
+    /// without a Done above it the keyboard could only be put away by
+    /// dragging, which on a sheet drags the sheet.
+    @FocusState private var focus: Int64?
 
     /// Something to say above everything else: the pantry moved under the
     /// sheet, or a plan couldn't be made.
@@ -107,7 +111,8 @@ struct CookSheet: View {
                             mode: mode,
                             text: text(for: ingredient),
                             count: count(for: ingredient),
-                            unreadable: isUnreadable(ingredient)
+                            unreadable: isUnreadable(ingredient),
+                            focus: $focus
                         )
                     }
                 } header: {
@@ -132,6 +137,10 @@ struct CookSheet: View {
                         // button is disabled.
                         .buttonStyle(.glassProminent)
                         .disabled(isStale || !Self.canCook(plan))
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { focus = nil }
                 }
             }
             .onChange(of: request) { replan() }
@@ -321,6 +330,7 @@ private struct IngredientRow: View {
     @Binding var text: String
     @Binding var count: Int
     let unreadable: Bool
+    var focus: FocusState<Int64?>.Binding
 
     private var isCounted: Bool { ingredient.unit == "count" }
 
@@ -390,6 +400,7 @@ private struct IngredientRow: View {
         HStack(spacing: 6) {
             TextField(AmountText.format(ingredient.suggested), text: $text)
                 .keyboardType(.decimalPad)
+                .focused(focus, equals: ingredient.ingredientId)
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
                 .fontWeight(.semibold)
@@ -411,9 +422,12 @@ private struct IngredientRow: View {
     /// Whole numbers from 0 up: 0 leaves it out, like typing 0 does.
     private var stepper: some View {
         HStack(spacing: 8) {
+            // On one line, always: a long name wraps instead, as in the
+            // design, because "5 cou/nt" reads as nothing at all.
             Text(CookSheet.amount(ingredient))
                 .monospacedDigit()
                 .foregroundStyle(ingredient.skipped ? .secondary : .primary)
+                .fixedSize()
                 .accessibilityHidden(true)
             Stepper(value: $count, in: 0...999) {
                 Text(ingredient.name)
