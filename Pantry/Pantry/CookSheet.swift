@@ -39,8 +39,8 @@ struct CookSheet: View {
     /// put: "What you used" is an amount, not a proportion.
     @State private var typed: [Int64: String] = [:]
     /// The line being typed in. The decimal pad has no return key, so
-    /// without a Done above it the keyboard could only be put away by
-    /// dragging, which on a sheet drags the sheet.
+    /// without a Done above it the keyboard could only be dragged away —
+    /// and on a sheet, a drag down is as likely to take the sheet with it.
     @FocusState private var focus: Int64?
 
     /// Something to say above everything else: the pantry moved under the
@@ -176,6 +176,7 @@ struct CookSheet: View {
     }
 
     private func replan() {
+        let request = self.request
         if let fresh = store.plan(recipeId: plan.recipeId, servings: request.servings,
                                   overrides: request.overrides) {
             plan = fresh
@@ -295,9 +296,9 @@ extension CookSheet {
         return "\(AmountText.format(ingredient.amount, locale: locale)) \(ingredient.unit)"
     }
 
-    /// The note under the ingredients. Both of the recipe's say where the
-    /// food comes from, because "whichever pack expires first" is a choice
-    /// the app makes for the person and they should be able to see it.
+    /// The note under the ingredients. Going by the recipe, it also says
+    /// where the food comes from: "whichever pack expires first" is a choice
+    /// the app makes for the person, and they should be able to see it.
     static func footer(mode: CookMode, servings: Int, recipeServings: Int) -> String {
         switch mode {
         case .differentAmounts:
