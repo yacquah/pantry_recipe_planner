@@ -166,6 +166,78 @@ enum RecipeWording {
     }
 }
 
+// MARK: - Cooking for more or fewer, and food due soon (ADR 014)
+
+extension RecipeWording {
+
+    /// "Cooking for 3", over "Recipe serves 2", on the cook sheet.
+    static func cookingFor(_ servings: Int) -> String { "Cooking for \(servings)" }
+    static func recipeServes(_ servings: Int) -> String { "Recipe serves \(servings)" }
+
+    /// The recipe page's ingredients heading: "Ingredients · serves 4".
+    static func ingredientsHeading(servings: Int) -> String { "Ingredients · serves \(servings)" }
+
+    /// The capsule on a tile whose recipe would use food due soon.
+    static let useSoonBadge = "Use soon"
+
+    /// The line under it: "Spinach · tomorrow", "Tomato paste +1 · 3 days",
+    /// "Yoghurt · past its date". The name keeps its own capitals — lowering
+    /// them would turn "CERELAC" and "Indomie" into something else.
+    static func useSoonLine(_ soon: UsesSoon, today: Date = Date(),
+                            calendar: Calendar = .current) -> String {
+        let food = soon.others > 0 ? "\(soon.ingredient) +\(soon.others)" : soon.ingredient
+        return "\(food) · \(due(soon.date, today: today, calendar: calendar))"
+    }
+
+    /// The same, as VoiceOver reads it: "Use soon: Spinach and 1 more, due
+    /// tomorrow".
+    static func useSoonSpoken(_ soon: UsesSoon, today: Date = Date(),
+                              calendar: Calendar = .current) -> String {
+        let more = soon.others > 0 ? " and \(soon.others) more" : ""
+        let when = due(soon.date, today: today, calendar: calendar)
+        let phrase = when == "past its date" ? "past its date" : "due \(when)"
+        return "\(useSoonBadge): \(soon.ingredient)\(more), \(phrase)"
+    }
+
+    /// "today", "tomorrow", "3 days", or "past its date" — the window is
+    /// three days, so nothing longer ever needs saying.
+    static func due(_ date: String, today: Date = Date(), calendar: Calendar = .current) -> String {
+        guard let days = ExpiryBadge.days(from: today, to: date, calendar: calendar) else { return "soon" }
+        switch days {
+        case ..<0: return "past its date"
+        case 0:    return "today"
+        case 1:    return "tomorrow"
+        default:   return "\(days) days"
+        }
+    }
+}
+
+/// An amount typed on the cook sheet or the recipe editor.
+///
+/// Read the way the phone writes numbers: the decimal pad shows the region's
+/// own separator, so in France or Germany "1,5" is one and a half. The old
+/// cook sheet read text with `Double(_:)`, which knows only "." — "1,5" was
+/// silently ignored and the recipe's amount recorded instead.
+enum AmountText {
+
+    /// Nil for empty, unreadable or negative text. 0 is a real answer —
+    /// on the cook sheet it means "left it out".
+    static func parse(_ text: String, locale: Locale = .current) -> Double? {
+        var value = text.trimmingCharacters(in: .whitespaces)
+        if let separator = locale.decimalSeparator, separator != "." {
+            value = value.replacingOccurrences(of: separator, with: ".")
+        }
+        guard let number = Double(value), number.isFinite, number >= 0 else { return nil }
+        return number
+    }
+
+    /// A number as the field should start with it, in the region's style,
+    /// with no thousands separator to trip over when editing.
+    static func format(_ value: Double, locale: Locale = .current) -> String {
+        value.formatted(.number.grouping(.never).precision(.fractionLength(0...2)).locale(locale))
+    }
+}
+
 extension RecipeMatch {
 
     /// This recipe's ingredients as the screens word them.

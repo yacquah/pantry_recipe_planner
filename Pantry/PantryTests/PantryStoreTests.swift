@@ -178,18 +178,23 @@ struct PantryStoreTests {
         }
     }
 
+    /// The id of a recipe on the Recipes tab, by name.
+    private func recipeId(_ store: PantryStore, _ name: String) throws -> Int64 {
+        try #require(store.recipes.first { $0.recipe == name }?.recipeId)
+    }
+
     @Test("cooking a recipe draws from every lot it needs")
     func cooking() throws {
         try withStore { store in
             store.importStarterInventory()
-            let plan = try #require(store.plan(forRecipe: "Jollof-ish rice"))
+            let plan = try #require(store.plan(recipeId: try recipeId(store, "Jollof-ish rice")))
             #expect(plan.isSatisfiable)
             #expect(plan.draws.count == 2)
 
             let before = Dictionary(
                 uniqueKeysWithValues: store.stock.map { ($0.lotId, $0.balance) })
 
-            store.cook(plan)
+            #expect(store.cook(plan) == .cooked)
             #expect(store.errorMessage == nil)
 
             for draw in plan.draws {
@@ -203,35 +208,78 @@ struct PantryStoreTests {
     /// ADR 003: the recipe's amount is a default, not a decision. A number
     /// somebody typed is worth more than one the recipe assumed, and the
     /// precision has to say so.
-    @Test("an edited cook amount is written, and recorded as measured")
+    @Test("a typed cook amount is written, and recorded as measured")
     func editedCookAmount() throws {
         try withStore { store in
             store.importStarterInventory()
-            let plan = try #require(store.plan(forRecipe: "Jollof-ish rice"))
-            let draw = try #require(plan.draws.first { $0.unit == "g" })
+            let id = try recipeId(store, "Jollof-ish rice")
+            let plan = try #require(store.plan(recipeId: id))
+            let rice = try #require(plan.ingredients.first { $0.unit == "g" })
+            let draw = try #require(rice.draws.first)
             let had = try #require(store.stock.first { $0.lotId == draw.lotId }?.balance)
 
-            let amended = plan.amending(lotId: draw.lotId, to: draw.amount + 100)
-            let edited = try #require(amended.draws.first { $0.lotId == draw.lotId })
-            #expect(edited.amount == draw.amount + 100)
-            #expect(edited.precision == "measured", "somebody looked, so it is not derived")
+            let edited = try #require(store.plan(
+                recipeId: id, overrides: [rice.ingredientId: rice.amount + 100]))
+            let line = try #require(edited.ingredients.first { $0.ingredientId == rice.ingredientId })
+            #expect(line.amount == rice.amount + 100)
+            #expect(line.draws.allSatisfy { $0.precision == "measured" },
+                    "somebody looked, so it is not derived")
 
-            store.cook(amended)
+            #expect(store.cook(edited) == .cooked)
             let now = try #require(store.stock.first { $0.lotId == draw.lotId }?.balance)
-            #expect(now == had - (draw.amount + 100))
+            #expect(now == had - (rice.amount + 100))
         }
     }
 
-    /// Editing an amount must not talk the app out of a problem it found.
-    @Test("amending a plan leaves its problems intact")
-    func amendingKeepsProblems() throws {
+    /// Typing a number must not talk the app out of a problem it found.
+    @Test("a typed amount leaves the plan's problems intact")
+    func overrideKeepsProblems() throws {
         try withStore { store in
             store.importStarterInventory()
-            let plan = try #require(store.plan(forRecipe: "Basmati side"))
+            let id = try recipeId(store, "Basmati side")
+            let plan = try #require(store.plan(recipeId: id))
             #expect(plan.isSatisfiable == false, "the basmati quantity is unknown")
 
-            let amended = plan.amending(lotId: plan.draws.first?.lotId ?? 0, to: 1)
-            #expect(amended.isSatisfiable == false, "typing a number does not create rice")
+            let basmati = try #require(plan.ingredients.first)
+            let typed = try #require(store.plan(recipeId: id, overrides: [basmati.ingredientId: 1]))
+            #expect(typed.isSatisfiable == false, "typing a number does not create rice")
+        }
+    }
+
+    @Test("a cook whose pantry changed underneath it writes nothing, and says so")
+    func staleCook() throws {
+        try withStore { store in
+            store.importStarterInventory()
+            let plan = try #require(store.plan(recipeId: try recipeId(store, "Jollof-ish rice")))
+            let draw = try #require(plan.draws.first { $0.unit == "g" })
+            let had = try #require(store.stock.first { $0.lotId == draw.lotId }?.balance)
+            #expect(store.eat(lot: draw.lotId, quantity: had, precision: "measured"))
+
+            #expect(store.cook(plan) == .stockChanged)
+            #expect(store.stock.first { $0.lotId == draw.lotId }?.balance == 0,
+                    "only the eating happened")
+        }
+    }
+
+    @Test("a recipe is written, refused under a taken name, and hidden when deleted")
+    func writingRecipes() throws {
+        try withStore { store in
+            store.importStarterInventory()
+            let rice = try #require(store.ingredients.first { $0.name == "Jasmine rice" })
+            let draft = RecipeDraft(name: "Rice bowl", servings: 1, lines: [
+                .init(ingredient: .existing(rice.id), name: rice.name, qty: 150, unit: "g")])
+
+            let id = try #require(store.createRecipe(draft))
+            #expect(store.recipes.contains { $0.recipeId == id })
+            #expect(store.recipeDraft(id)?.lines.first?.qty == 150)
+
+            #expect(store.createRecipe(draft) == nil)
+            #expect(store.errorMessage == "There's already a recipe called Rice bowl.")
+            store.dismissError()
+
+            #expect(store.deleteRecipe(id))
+            #expect(!store.recipes.contains { $0.recipeId == id })
+            #expect(store.recipeDraft(id) == nil)
         }
     }
 

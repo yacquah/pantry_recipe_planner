@@ -69,13 +69,35 @@ public enum Verdict: String, Sendable {
 }
 
 public struct RecipeMatch: Sendable {
+    public let recipeId: Int64
     public let recipe: String
+    public let servings: Int
+    /// The method and the staples nobody tracks; nil when there are none.
+    public let notes: String?
     public let verdict: Verdict
     public let decidedBy: String
     public let ingredients: [IngredientCheck]
+    /// The soonest-due food this recipe would use up, if any is due within
+    /// the Use soon window (ADR 014).
+    public let usesSoon: UsesSoon?
 
     public var excluded: Int {
         ingredients.filter { $0.status == .cannotTell }.count
+    }
+}
+
+/// Food a recipe would use that is due soon: the soonest one, named, and
+/// how many more of its ingredients are due too ("spinach +1").
+public struct UsesSoon: Sendable, Equatable {
+    public let ingredient: String
+    /// The effective expiry date, YYYY-MM-DD.
+    public let date: String
+    public let others: Int
+
+    public init(ingredient: String, date: String, others: Int = 0) {
+        self.ingredient = ingredient
+        self.date = date
+        self.others = others
     }
 }
 
@@ -252,7 +274,8 @@ public struct Matcher {
                 FROM v_lot_balance
                GROUP BY product_id
             )
-            SELECT r.name AS recipe, i.id AS ingredient_id, i.name AS ingredient,
+            SELECT r.id AS recipe_id, r.name AS recipe, r.servings, r.notes,
+                   i.id AS ingredient_id, i.name AS ingredient,
                    ri.qty AS need_qty, ri.unit AS need_unit,
                    p.id AS product_id, p.base_unit,
                    oh.product_id AS stocked,
@@ -266,6 +289,7 @@ public struct Matcher {
               LEFT JOIN product p       ON p.ingredient_id = ri.ingredient_id
               LEFT JOIN on_hand oh      ON oh.product_id = p.id
               LEFT JOIN v_piece_weight w ON w.product_id = p.id
+             WHERE r.archived_at IS NULL
              ORDER BY r.name, i.name, i.id, p.id
             """)
 
@@ -277,7 +301,14 @@ public struct Matcher {
             var sources: [IngredientSource] = []
         }
 
+        struct Header {
+            let id: Int64
+            let servings: Int
+            let notes: String?
+        }
+
         var linesByRecipe: [String: [Line]] = [:]
+        var headers: [String: Header] = [:]
         var order: [String] = []
 
         for row in rows {
@@ -287,7 +318,12 @@ public struct Matcher {
                   let needQty = row.double("need_qty"),
                   let needUnit = row.string("need_unit") else { continue }
 
-            if linesByRecipe[recipe] == nil { order.append(recipe) }
+            if linesByRecipe[recipe] == nil {
+                order.append(recipe)
+                headers[recipe] = Header(id: row.int("recipe_id") ?? 0,
+                                         servings: Int(row.int("servings") ?? 1),
+                                         notes: row.string("notes"))
+            }
             var lines = linesByRecipe[recipe, default: []]
             if lines.last?.ingredientId != ingredientId {
                 lines.append(Line(ingredientId: ingredientId, ingredient: ingredient,
@@ -326,8 +362,11 @@ public struct Matcher {
             }
         }
 
-        return order.map { recipe in
+        let dueSoon = try usesSoon()
+
+        let matches = order.map { recipe in
             let checks = byRecipe[recipe] ?? []
+            let header = headers[recipe]
             let verdict = Matcher.combine(checks.map(\.status))
 
             // Never just a verdict: name the ingredient that decided it.
@@ -345,24 +384,95 @@ public struct Matcher {
             }
 
             return RecipeMatch(
+                recipeId: header?.id ?? 0,
                 recipe: recipe,
+                servings: header?.servings ?? 1,
+                notes: header?.notes,
                 verdict: verdict,
                 decidedBy: decidedBy,
-                ingredients: checks
+                ingredients: checks,
+                usesSoon: header.flatMap { dueSoon[$0.id] }
             )
         }
-        .sorted { lhs, rhs in
-            func rank(_ verdict: Verdict) -> Int {
-                switch verdict {
-                case .yes: return 0
-                case .probably: return 1
-                case .cannotTell: return 2
-                case .no: return 3
-                }
+        return Self.ordered(matches)
+    }
+
+    /// The order the Recipes tab shows (ADR 014).
+    ///
+    /// Recipes you can cook — yes or probably — that would use food due
+    /// soon come first, soonest first: they are the ones that save food.
+    /// Everything else follows by verdict, as before. A "can't tell" or a
+    /// "not enough" never jumps the queue however soon its food is due,
+    /// because the top of the list is a promise that you can cook it.
+    public static func ordered(_ matches: [RecipeMatch]) -> [RecipeMatch] {
+        func rank(_ verdict: Verdict) -> Int {
+            switch verdict {
+            case .yes: return 0
+            case .probably: return 1
+            case .cannotTell: return 2
+            case .no: return 3
             }
-            return rank(lhs.verdict) == rank(rhs.verdict)
-                ? lhs.recipe < rhs.recipe
-                : rank(lhs.verdict) < rank(rhs.verdict)
+        }
+        func urgent(_ match: RecipeMatch) -> UsesSoon? {
+            match.verdict == .yes || match.verdict == .probably ? match.usesSoon : nil
+        }
+        return matches.sorted { lhs, rhs in
+            switch (urgent(lhs), urgent(rhs)) {
+            case let (left?, right?) where left.date != right.date:
+                return left.date < right.date
+            case (.some, nil):
+                return true
+            case (nil, .some):
+                return false
+            default:
+                return rank(lhs.verdict) == rank(rhs.verdict)
+                    ? lhs.recipe < rhs.recipe
+                    : rank(lhs.verdict) < rank(rhs.verdict)
+            }
+        }
+    }
+
+    /// For each recipe, the soonest-due food it would use, from lots that
+    /// still hold something and fall inside the Use soon card's window
+    /// (`Expiry.useSoonDays`), so the card and the tiles agree on "soon".
+    ///
+    /// A date already past is only suggested when the label called it a
+    /// best-before or sell-by — a quality date. Food past a use-by date, or
+    /// past an estimated date nobody read off a label, is never suggested
+    /// as something to cook: that is a safety call the app can't make.
+    func usesSoon() throws -> [Int64: UsesSoon] {
+        let rows = try db.query("""
+            SELECT ri.recipe_id, i.name AS ingredient, MIN(x.effective_date) AS due
+              FROM recipe_ingredient ri
+              JOIN recipe r       ON r.id = ri.recipe_id
+              JOIN ingredient i   ON i.id = ri.ingredient_id
+              JOIN product p      ON p.ingredient_id = ri.ingredient_id
+              JOIN v_lot_expiry x ON x.product_id = p.id
+              JOIN v_lot_balance b ON b.lot_id = x.lot_id
+             WHERE r.archived_at IS NULL
+               AND x.effective_date IS NOT NULL
+               AND x.effective_date <= date('now', '+' || ? || ' days')
+               AND (x.effective_date >= date('now')
+                    OR x.expiry_kind IN ('best_before', 'sell_by'))
+               AND (b.balance IS NULL OR b.balance > 0 OR b.unknown_events > 0)
+             GROUP BY ri.recipe_id, ri.ingredient_id
+             ORDER BY ri.recipe_id, due, i.name
+            """, [.int(Int64(Expiry.useSoonDays))])
+
+        var found: [Int64: UsesSoon] = [:]
+        var counts: [Int64: Int] = [:]
+        for row in rows {
+            guard let recipe = row.int("recipe_id"), let name = row.string("ingredient"),
+                  let due = row.string("due") else { continue }
+            counts[recipe, default: 0] += 1
+            if found[recipe] == nil {
+                found[recipe] = UsesSoon(ingredient: name, date: due)
+            }
+        }
+        return found.reduce(into: [:]) { result, entry in
+            result[entry.key] = UsesSoon(ingredient: entry.value.ingredient,
+                                         date: entry.value.date,
+                                         others: (counts[entry.key] ?? 1) - 1)
         }
     }
 

@@ -222,11 +222,11 @@ INSERT INTO raw_capture
 -- ADR 013). Each line is a foreign key to an ingredient, never free text, and
 -- any product of that ingredient counts towards it, whatever its brand.
 -- ---------------------------------------------------------------------------
-INSERT INTO recipe (id, name, servings) VALUES
-  (1, 'Jollof-ish rice', 2),
-  (2, 'Wings and rice',  2),
-  (3, 'Noodle bowl',     1),
-  (4, 'Basmati side',    2);
+INSERT INTO recipe (id, name, name_key, servings) VALUES
+  (1, 'Jollof-ish rice', 'jollof-ish rice', 2),
+  (2, 'Wings and rice',  'wings and rice',  2),
+  (3, 'Noodle bowl',     'noodle bowl',     1),
+  (4, 'Basmati side',    'basmati side',    2);
 
 INSERT INTO recipe_ingredient (recipe_id, ingredient_id, qty, unit) VALUES
   (1,  1, 400, 'g'),      -- jasmine rice

@@ -72,6 +72,11 @@ public struct ExpiryReport: Sendable {
 }
 
 public struct Expiry {
+
+    /// How far ahead "use soon" looks, in days: the Today card's window, and
+    /// the window recipes are ranked by (ADR 014), so the two always agree.
+    public static let useSoonDays = 3
+
     private let db: Database
 
     public init(db: Database) { self.db = db }

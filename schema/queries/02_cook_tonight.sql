@@ -68,6 +68,8 @@ source AS (
   LEFT JOIN product p        ON p.ingredient_id = ri.ingredient_id
   LEFT JOIN on_hand oh       ON oh.product_id = p.id
   LEFT JOIN v_piece_weight w ON w.product_id = p.id
+  -- A deleted recipe is kept for the history's sake, never matched (ADR 014).
+  WHERE r.archived_at IS NULL
 ),
 judged AS (
   -- Matcher.judgeAcross, in SQL. Known stock that covers the need is a yes

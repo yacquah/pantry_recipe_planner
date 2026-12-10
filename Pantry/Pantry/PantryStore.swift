@@ -121,7 +121,7 @@ final class PantryStore {
         guard let database else { return }
         let expiry = Expiry(db: database)
         items = try expiry.all()
-        expiringSoon = try expiry.upcoming(withinDays: 3)
+        expiringSoon = try expiry.upcoming(withinDays: Expiry.useSoonDays)
         alerts = ExpiryAlerts.plan(for: items)
 
         let inventory = Inventory(db: database)
@@ -253,23 +253,83 @@ final class PantryStore {
     // MARK: - Food leaving
 
     /// What cooking this recipe would take off the ledger, before anything is
-    /// written. Nil when the recipe cannot be planned at all.
+    /// written, at `servings` (nil: the recipe's own) with any amounts the
+    /// person typed (`overrides`, by ingredient id; 0 = left out). Nil when
+    /// the recipe cannot be planned at all.
     ///
     /// Planning and executing are separate in PantryCore precisely so a screen
-    /// can show the working first. ADR 003: never decrement silently.
-    func plan(forRecipe name: String) -> CookPlan? {
+    /// can show the working first. ADR 003: never decrement silently. The cook
+    /// sheet asks again every time servings or an amount changes, so what it
+    /// shows is always a plan the engine made, never one edited by hand.
+    func plan(recipeId: Int64, servings: Int? = nil, overrides: [Int64: Double] = [:]) -> CookPlan? {
         guard let database else { return nil }
         do {
-            return try Consumption(db: database).planCook(recipeNamed: name)
+            return try Consumption(db: database).planCook(
+                recipeId: recipeId, servings: servings, overrides: overrides)
         } catch {
             errorMessage = String(describing: error)
             return nil
         }
     }
 
-    /// Writes a COOK event per lot the plan draws from.
-    func cook(_ plan: CookPlan) {
-        write { try Consumption(db: $0).execute(plan) }
+    /// How a cook went.
+    enum CookOutcome: Equatable {
+        case cooked
+        /// The pantry changed after the plan was made — something eaten or
+        /// recounted — so nothing was written. Plan again and show it.
+        case stockChanged
+        /// Anything else, in words.
+        case failed(String)
+    }
+
+    /// Writes a COOK event per lot the plan draws from — or nothing, if
+    /// any lot no longer holds what the plan takes (`execute` re-checks
+    /// inside its transaction).
+    @discardableResult
+    func cook(_ plan: CookPlan) -> CookOutcome {
+        guard let database else { return .failed("The pantry's database isn't open.") }
+        do {
+            try Consumption(db: database).execute(plan)
+        } catch Consumption.Failure.stockChanged {
+            return .stockChanged
+        } catch {
+            return .failed(String(describing: error))
+        }
+        do {
+            try reload()
+        } catch {
+            errorMessage = String(describing: error)
+        }
+        return .cooked
+    }
+
+    // MARK: - Writing recipes (ADR 014)
+
+    /// A saved recipe as the editor starts from it; nil if it's gone.
+    func recipeDraft(_ id: Int64) -> RecipeDraft? {
+        guard let database else { return nil }
+        return try? Recipes(db: database).draft(id)
+    }
+
+    /// Saves a new recipe and returns its id, or nil with `errorMessage` set
+    /// to the reason in words ("There's already a recipe called …").
+    @discardableResult
+    func createRecipe(_ draft: RecipeDraft) -> Int64? {
+        var id: Int64?
+        let landed = correct { id = try Recipes(db: $0).create(draft) }
+        return landed ? id : nil
+    }
+
+    @discardableResult
+    func updateRecipe(_ id: Int64, to draft: RecipeDraft) -> Bool {
+        correct { try Recipes(db: $0).update(id, to: draft) }
+    }
+
+    /// Hides a recipe: it stops being listed or matched, and the history
+    /// keeps its name for what was cooked from it.
+    @discardableResult
+    func deleteRecipe(_ id: Int64) -> Bool {
+        correct { try Recipes(db: $0).delete(id) }
     }
 
     /// Eating straight from the bag — a CONSUME, not a COOK, because no

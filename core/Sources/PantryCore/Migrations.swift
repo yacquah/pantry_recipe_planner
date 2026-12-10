@@ -10,6 +10,16 @@ public struct Migration: Sendable {
     public let version: Int
     public let name: String
     public let sql: String
+
+    /// A migration that rebuilds a table other tables point at starts with
+    /// this line, and is run with foreign keys off (see
+    /// `applyWithForeignKeysOff`). Opt-in, because every other migration is
+    /// safer with the keys on.
+    public static let foreignKeysOffMarker = "-- pantry:foreign-keys-off"
+
+    public var turnsForeignKeysOff: Bool {
+        sql.hasPrefix(Self.foreignKeysOffMarker)
+    }
 }
 
 public enum Migrations {
@@ -20,6 +30,7 @@ public enum Migrations {
         case duplicate(Int)
         case databaseIsNewerThanApp(database: Int, app: Int)
         case backupFailed(String)
+        case foreignKeyCheckFailed(version: Int, problems: Int)
 
         public var description: String {
             switch self {
@@ -34,6 +45,11 @@ public enum Migrations {
                     this database is at schema version \(database) but this build \
                     only knows about \(app). It was written by a newer version of \
                     the app; opening it now risks corrupting data.
+                    """
+            case .foreignKeyCheckFailed(let version, let problems):
+                return """
+                    migration \(version) would have left \(problems) row(s) pointing \
+                    at nothing, so it was rolled back and the database is unchanged
                     """
             case .backupFailed(let reason):
                 return """
@@ -136,21 +152,52 @@ extension Database {
 
         var applied: [Migration] = []
         for migration in pending {
-            // The schema change and the version bump go in ONE transaction,
-            // and each migration gets its own, committed before the next
-            // begins. If a migration fails halfway, both roll back together —
-            // otherwise the database could end up half-changed while claiming
-            // to be a version it is not, which is unrecoverable without a
-            // backup.
-            try transaction {
-                try executeScript(migration.sql)
-                // PRAGMA takes no bound parameters, so this is interpolated.
-                // Safe: the value is an Int read from our own filenames.
-                try executeScript("PRAGMA user_version = \(migration.version)")
+            if migration.turnsForeignKeysOff {
+                try applyWithForeignKeysOff(migration)
+            } else {
+                // The schema change and the version bump go in ONE
+                // transaction, and each migration gets its own, committed
+                // before the next begins. If a migration fails halfway, both
+                // roll back together — otherwise the database could end up
+                // half-changed while claiming to be a version it is not,
+                // which is unrecoverable without a backup.
+                try transaction {
+                    try executeScript(migration.sql)
+                    // PRAGMA takes no bound parameters, so this is
+                    // interpolated. Safe: the value is an Int read from our
+                    // own filenames.
+                    try executeScript("PRAGMA user_version = \(migration.version)")
+                }
             }
             applied.append(migration)
         }
         return applied
+    }
+
+    /// SQLite's twelve-step table rebuild, for a migration that replaces a
+    /// table other tables point at (ADR 009, addendum 2).
+    ///
+    /// `DROP TABLE` on a parent runs an implicit `DELETE` first, and with
+    /// foreign keys on that DELETE fires every `ON DELETE CASCADE` pointing
+    /// at it — `recipe_ingredient` would lose every row. `PRAGMA
+    /// defer_foreign_keys` does not help: it defers the *checks*, never the
+    /// *actions*. So the keys go off, which only works outside a transaction
+    /// (inside one the PRAGMA is silently ignored) — hence the previous
+    /// migration has committed by the time this runs. What the keys would
+    /// have caught is then checked by hand before committing: any orphan and
+    /// the whole migration rolls back. They come back on whatever happens.
+    private func applyWithForeignKeysOff(_ migration: Migration) throws {
+        try run("PRAGMA foreign_keys = OFF")
+        defer { _ = try? run("PRAGMA foreign_keys = ON") }
+        try transaction {
+            try executeScript(migration.sql)
+            let orphans = try query("PRAGMA foreign_key_check")
+            guard orphans.isEmpty else {
+                throw Migrations.Failure.foreignKeyCheckFailed(
+                    version: migration.version, problems: orphans.count)
+            }
+            try executeScript("PRAGMA user_version = \(migration.version)")
+        }
     }
 
     /// How many pre-migration copies to keep. Each is a whole copy of the

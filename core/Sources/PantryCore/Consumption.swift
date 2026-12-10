@@ -39,10 +39,50 @@ public struct Draw: Sendable {
     /// accepts it and it stays `derived`; typing a real number makes it
     /// `measured`, because somebody looked. Overwriting the amount without
     /// upgrading the precision would lose the fact that they did.
+    /// The same draw, recorded as a number somebody gave rather than one
+    /// worked out — for an amount typed on the cook sheet.
+    public func measured() -> Draw {
+        Draw(lotId: lotId, productId: productId, productName: productName,
+             amount: amount, unit: unit, precision: "measured")
+    }
+
     public func amended(to newAmount: Double) -> Draw {
         Draw(lotId: lotId, productId: productId, productName: productName,
              amount: newAmount, unit: unit,
              precision: newAmount == amount ? precision : "measured")
+    }
+}
+
+/// One ingredient of a planned cook: how much of it, and which packs.
+public struct PlannedIngredient: Sendable, Identifiable {
+    public var id: Int64 { ingredientId }
+    public let ingredientId: Int64
+    public let name: String
+    /// What will be recorded, in the recipe's unit: the recipe's amount
+    /// scaled to the servings and rounded, or what the person typed. This is
+    /// the number the cook sheet shows — the same one the ledger gets.
+    public let amount: Double
+    public let unit: String
+    /// The recipe's amount at these servings, before anything was typed.
+    public let suggested: Double
+    /// A number somebody typed, recorded as measured rather than derived.
+    public let overridden: Bool
+    /// Typed as 0: left out this time. Nothing is drawn, nothing is short.
+    public let skipped: Bool
+    /// The packs it comes from, first-expiring first.
+    public let draws: [Draw]
+
+    public init(ingredientId: Int64, name: String, amount: Double, unit: String,
+                suggested: Double, overridden: Bool = false, skipped: Bool = false,
+                draws: [Draw] = []) {
+        self.ingredientId = ingredientId
+        self.name = name
+        self.amount = amount
+        self.unit = unit
+        self.suggested = suggested
+        self.overridden = overridden
+        self.skipped = skipped
+        self.draws = draws
     }
 }
 
@@ -54,14 +94,24 @@ public struct CookPlan: Sendable, Identifiable {
 
     public let recipeId: Int64
     public let recipeName: String
+    /// Every pack drawn on, across every ingredient — what `execute` writes.
     public let draws: [Draw]
     public let problems: [String]
+    /// The same draws, grouped by ingredient, for the cook sheet.
+    public let ingredients: [PlannedIngredient]
+    /// How many this plan cooks for, and how many the recipe is written for.
+    public let servings: Int
+    public let recipeServings: Int
 
-    public init(recipeId: Int64, recipeName: String, draws: [Draw], problems: [String]) {
+    public init(recipeId: Int64, recipeName: String, draws: [Draw], problems: [String],
+                ingredients: [PlannedIngredient] = [], servings: Int = 1, recipeServings: Int = 1) {
         self.recipeId = recipeId
         self.recipeName = recipeName
         self.draws = draws
         self.problems = problems
+        self.ingredients = ingredients
+        self.servings = servings
+        self.recipeServings = recipeServings
     }
 
     public var isSatisfiable: Bool { problems.isEmpty }
@@ -77,7 +127,10 @@ public struct CookPlan: Sendable, Identifiable {
             recipeId: recipeId,
             recipeName: recipeName,
             draws: draws.map { $0.lotId == lotId ? $0.amended(to: amount) : $0 },
-            problems: problems
+            problems: problems,
+            ingredients: ingredients,
+            servings: servings,
+            recipeServings: recipeServings
         )
     }
 }
@@ -97,6 +150,7 @@ public struct Consumption {
         case noSuchRecipe(String)
         case notSatisfiable(recipe: String, problems: [String])
         case cannotConvert(product: String, from: String, to: String)
+        case stockChanged(recipe: String)
 
         public var description: String {
             switch self {
@@ -106,6 +160,9 @@ public struct Consumption {
                 return "no recipe called '\(name)'"
             case .notSatisfiable(let recipe, let problems):
                 return "cannot cook '\(recipe)':\n  - " + problems.joined(separator: "\n  - ")
+            case .stockChanged:
+                return "Your pantry changed while this was open, so nothing was " +
+                       "recorded. Check the amounts and cook it again."
             case .cannotConvert(let product, let from, let to):
                 return "\(product): no way to convert \(from) into \(to) — no piece weight recorded"
             }
@@ -198,12 +255,41 @@ public struct Consumption {
 
     // MARK: - Cooking
 
+    /// Plans the active recipe with this name, at its own servings — the
+    /// CLI's way in.
     public func planCook(recipeNamed name: String) throws -> CookPlan {
-        let recipeRows = try db.query(
-            "SELECT id, name FROM recipe WHERE name = ?", [.text(name)])
-        guard let recipe = recipeRows.first, let recipeId = recipe.int("id") else {
-            throw Failure.noSuchRecipe(name)
-        }
+        let rows = try db.query(
+            "SELECT id FROM recipe WHERE name = ? AND archived_at IS NULL", [.text(name)])
+        guard let id = rows.first?.int("id") else { throw Failure.noSuchRecipe(name) }
+        return try planCook(recipeId: id)
+    }
+
+    /// Amounts as the cook sheet shows them and the ledger records them:
+    /// whole units, half up, and never below one (ADR 014). A third of
+    /// 1,000 g is 333 g, 1.5 eggs is 2, and 0.4 g of saffron is 1 g — a
+    /// recipe that asks for a little still takes something.
+    public static func rounded(_ amount: Double) -> Double {
+        max(1, amount.rounded(.toNearestOrAwayFromZero))
+    }
+
+    /// What cooking a recipe would take off the shelf.
+    ///
+    /// - `servings`: how many it's cooked for; nil is the recipe's own.
+    ///   Every amount scales by servings ÷ the recipe's, then is `rounded`.
+    /// - `overrides`: amounts the person typed, by ingredient id, in the
+    ///   recipe's unit — "used different amounts". A typed number that
+    ///   differs from the suggestion is recorded as measured (ADR 003); a 0
+    ///   means that ingredient was left out, and is neither drawn nor short.
+    public func planCook(recipeId: Int64, servings: Int? = nil,
+                         overrides: [Int64: Double] = [:]) throws -> CookPlan {
+        guard let recipe = try db.query(
+            "SELECT id, name, servings FROM recipe WHERE id = ?", [.int(recipeId)]).first,
+              let name = recipe.string("name")
+        else { throw Failure.noSuchRecipe("#\(recipeId)") }
+
+        let recipeServings = max(1, Int(recipe.int("servings") ?? 1))
+        let cooking = max(1, servings ?? recipeServings)
+        let factor = Double(cooking) / Double(recipeServings)
 
         // A line asks for an ingredient (ADR 013), and any product of it can
         // supply it — whichever bag expires first, whatever its brand.
@@ -215,86 +301,111 @@ public struct Consumption {
              ORDER BY i.name, i.id
             """, [.int(recipeId)])
 
-        var draws: [Draw] = []
+        var planned: [PlannedIngredient] = []
         var problems: [String] = []
 
         for line in lines {
             let ingredientId = line.int("ingredient_id") ?? 0
             let ingredient = line.string("ingredient") ?? "?"
-            let recipeQty = line.double("qty") ?? 0
             let recipeUnit = line.string("unit") ?? "?"
+            let suggested = Self.rounded((line.double("qty") ?? 0) * factor)
 
-            let lots = try supply(ofIngredient: ingredientId)
-
-            // A product is drawn from only if every one of its lots has a
-            // known amount and its unit can serve the recipe's — the same
-            // per-product rule the matcher judges by, so a recipe it calls
-            // cookable can always be planned. An unknown "ate some" makes a
-            // lot's number an upper bound, not a floor, and drawing on it
-            // would put a confident number into the ledger on no evidence.
-            var unusable: [Int64: String] = [:]
-            var unusableOrder: [Int64] = []
-            for lot in lots where unusable[lot.productId] == nil {
-                let problem: String?
-                if lot.balance == nil || lot.unknownEvents > 0 {
-                    problem = "\(lot.productName): lot \(lot.lotId) has an unknown quantity"
-                } else if lot.baseUnit == nil {
-                    problem = "\(lot.productName): no base unit recorded"
-                } else if let base = lot.baseUnit, Self.requirement(
-                    recipeQuantity: 1, recipeUnit: recipeUnit,
-                    baseUnit: base, gramsEach: lot.gramsEach) == nil {
-                    problem = "\(lot.productName): needs \(recipeUnit), stored as \(base), no piece weight"
-                } else {
-                    problem = nil
-                }
-                if let problem {
-                    unusable[lot.productId] = problem
-                    unusableOrder.append(lot.productId)
-                }
+            let typed = overrides[ingredientId]
+            if let typed, typed <= 0 {
+                planned.append(PlannedIngredient(
+                    ingredientId: ingredientId, name: ingredient, amount: 0, unit: recipeUnit,
+                    suggested: suggested, overridden: true, skipped: true))
+                continue
             }
+            let overridden = typed.map { abs($0 - suggested) > 1e-9 } ?? false
+            let wanted = overridden ? typed! : suggested
 
-            // Draw down the usable lots in FEFO order until the requirement
-            // is met. What is still needed is tracked in the recipe's unit,
-            // because each product converts to it differently.
-            var remaining = recipeQty
-            for lot in lots where unusable[lot.productId] == nil {
-                if remaining <= 1e-9 { break }
-                guard let available = lot.balance, let baseUnit = lot.baseUnit,
-                      available > 0,
-                      let need = Self.requirement(recipeQuantity: remaining, recipeUnit: recipeUnit,
-                                                  baseUnit: baseUnit, gramsEach: lot.gramsEach)
-                else { continue }
+            let (draws, lineProblems) = try drawDown(
+                ingredientId: ingredientId, ingredient: ingredient,
+                quantity: wanted, unit: recipeUnit)
+            let recorded = overridden ? draws.map { $0.measured() } : draws
+            planned.append(PlannedIngredient(
+                ingredientId: ingredientId, name: ingredient, amount: wanted, unit: recipeUnit,
+                suggested: suggested, overridden: overridden, draws: recorded))
+            problems.append(contentsOf: lineProblems)
+        }
 
-                let take = min(available, need.amount)
-                draws.append(Draw(
-                    lotId: lot.lotId, productId: lot.productId, productName: lot.productName,
-                    amount: take, unit: baseUnit, precision: need.precision))
+        return CookPlan(recipeId: recipeId, recipeName: name,
+                        draws: planned.flatMap(\.draws), problems: problems,
+                        ingredients: planned, servings: cooking, recipeServings: recipeServings)
+    }
 
-                // This lot covered everything still needed — in its own
-                // unit, rounding included — so the line is done. Converting
-                // back would leave a sliver (2 wings are 198 g of 200 g) and
-                // take a third wing for it.
-                if take >= need.amount - 1e-9 {
-                    remaining = 0
-                } else {
-                    remaining -= Self.inRecipeUnit(take, baseUnit: baseUnit,
-                                                   recipeUnit: recipeUnit, gramsEach: lot.gramsEach)
-                }
+    /// Takes `quantity` of an ingredient, in the recipe's unit, from its
+    /// packs, first-expiring first across every brand — and says what
+    /// stands in the way if that can't be done.
+    private func drawDown(ingredientId: Int64, ingredient: String,
+                          quantity: Double, unit recipeUnit: String) throws -> ([Draw], [String]) {
+        let lots = try supply(ofIngredient: ingredientId)
+
+        // A product is drawn from only if every one of its lots has a known
+        // amount and its unit can serve the recipe's — the same per-product
+        // rule the matcher judges by, so a recipe it calls cookable can
+        // always be planned. An unknown "ate some" makes a lot's number an
+        // upper bound, not a floor, and drawing on it would put a confident
+        // number into the ledger on no evidence.
+        var unusable: [Int64: String] = [:]
+        var unusableOrder: [Int64] = []
+        for lot in lots where unusable[lot.productId] == nil {
+            let problem: String?
+            if lot.balance == nil || lot.unknownEvents > 0 {
+                problem = "\(lot.productName): lot \(lot.lotId) has an unknown quantity"
+            } else if lot.baseUnit == nil {
+                problem = "\(lot.productName): no base unit recorded"
+            } else if let base = lot.baseUnit, Self.requirement(
+                recipeQuantity: 1, recipeUnit: recipeUnit,
+                baseUnit: base, gramsEach: lot.gramsEach) == nil {
+                problem = "\(lot.productName): needs \(recipeUnit), stored as \(base), no piece weight"
+            } else {
+                problem = nil
             }
-
-            if remaining > 1e-9 {
-                if !unusableOrder.isEmpty {
-                    problems.append(contentsOf: unusableOrder.compactMap { unusable[$0] })
-                } else if lots.isEmpty {
-                    problems.append("\(ingredient): \(Matcher.notInPantry)")
-                } else {
-                    problems.append(String(
-                        format: "%@: short by %g %@", ingredient, remaining, recipeUnit))
-                }
+            if let problem {
+                unusable[lot.productId] = problem
+                unusableOrder.append(lot.productId)
             }
         }
 
-        return CookPlan(recipeId: recipeId, recipeName: name, draws: draws, problems: problems)
+        // What is still needed is tracked in the recipe's unit, because
+        // each product converts to it differently.
+        var draws: [Draw] = []
+        var remaining = quantity
+        for lot in lots where unusable[lot.productId] == nil {
+            if remaining <= 1e-9 { break }
+            guard let available = lot.balance, let baseUnit = lot.baseUnit,
+                  available > 0,
+                  let need = Self.requirement(recipeQuantity: remaining, recipeUnit: recipeUnit,
+                                              baseUnit: baseUnit, gramsEach: lot.gramsEach)
+            else { continue }
+
+            let take = min(available, need.amount)
+            draws.append(Draw(
+                lotId: lot.lotId, productId: lot.productId, productName: lot.productName,
+                amount: take, unit: baseUnit, precision: need.precision))
+
+            // This lot covered everything still needed — in its own unit,
+            // rounding included — so the line is done. Converting back would
+            // leave a sliver (2 wings are 198 g of 200 g) and take a third
+            // wing for it.
+            if take >= need.amount - 1e-9 {
+                remaining = 0
+            } else {
+                remaining -= Self.inRecipeUnit(take, baseUnit: baseUnit,
+                                               recipeUnit: recipeUnit, gramsEach: lot.gramsEach)
+            }
+        }
+
+        guard remaining > 1e-9 else { return (draws, []) }
+        if !unusableOrder.isEmpty {
+            return (draws, unusableOrder.compactMap { unusable[$0] })
+        }
+        if lots.isEmpty {
+            return (draws, ["\(ingredient): \(Matcher.notInPantry)"])
+        }
+        return (draws, [String(format: "%@: short by %g %@", ingredient, remaining, recipeUnit)])
     }
 
     /// One lot of an ingredient, with what converting it needs.
@@ -355,6 +466,17 @@ public struct Consumption {
         var ids: [String] = []
 
         try db.transaction {
+            // The plan was made when the sheet opened; anything may have
+            // been eaten or recounted since. Checked again here, inside the
+            // write, so a stale plan can never take more than a pack holds —
+            // all of it or none, as ever.
+            for draw in plan.draws {
+                let current = try balance(ofLot: draw.lotId)
+                guard let left = current.balance, current.unknownEvents == 0,
+                      left + 1e-9 >= draw.amount else {
+                    throw Failure.stockChanged(recipe: plan.recipeName)
+                }
+            }
             for draw in plan.draws {
                 let id = UUIDv7.generate()
                 try db.run("""

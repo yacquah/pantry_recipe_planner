@@ -242,7 +242,11 @@ struct StarterRecipesTests {
         withStarterStore { store in
             let banner = RecipesBanner(matches: store.recipes)
             #expect(banner.headline == "3 of 4 recipes ready")
-            #expect(banner.readyLine == "Jollof-ish rice is ready")
+            // Not alphabetical any more: the Indomie's best-before (4 Sep
+            // 2026) has passed, a quality date, so Noodle bowl uses food
+            // that wants using and leads the ready recipes (ADR 014).
+            #expect(banner.readyLine == "Noodle bowl is ready")
+            #expect(store.recipes.first?.usesSoon?.ingredient == "Instant noodles")
         }
     }
 
@@ -267,3 +271,60 @@ struct StarterRecipesTests {
         }
     }
 }
+
+/// The cook sheet's and the tiles' new words (ADR 014).
+@Suite("Recipe wording — servings, food due soon, typed amounts")
+struct RecipeEditingWordingTests {
+
+    private let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar
+    }()
+    /// 10 December 2026, midday UTC.
+    private let today = Date(timeIntervalSince1970: 1_796_904_000)
+
+    @Test("due soon is said in days, and a passed date plainly",
+          arguments: [("2026-12-10", "today"), ("2026-12-11", "tomorrow"),
+                      ("2026-12-13", "3 days"), ("2026-12-08", "past its date")])
+    func due(date: String, words: String) {
+        #expect(RecipeWording.due(date, today: today, calendar: utc) == words)
+    }
+
+    @Test("the tile's line names the food, with +N for the rest")
+    func line() {
+        let one = UsesSoon(ingredient: "Spinach", date: "2026-12-11")
+        let two = UsesSoon(ingredient: "Tomato paste", date: "2026-12-13", others: 1)
+        #expect(RecipeWording.useSoonLine(one, today: today, calendar: utc) == "Spinach · tomorrow")
+        #expect(RecipeWording.useSoonLine(two, today: today, calendar: utc) == "Tomato paste +1 · 3 days")
+        #expect(RecipeWording.useSoonSpoken(two, today: today, calendar: utc)
+                == "Use soon: Tomato paste and 1 more, due 3 days")
+        #expect(RecipeWording.useSoonSpoken(UsesSoon(ingredient: "Yoghurt", date: "2026-12-01"),
+                                            today: today, calendar: utc)
+                == "Use soon: Yoghurt, past its date")
+    }
+
+    @Test("servings read the way the cook sheet shows them")
+    func servings() {
+        #expect(RecipeWording.cookingFor(3) == "Cooking for 3")
+        #expect(RecipeWording.recipeServes(2) == "Recipe serves 2")
+        #expect(RecipeWording.ingredientsHeading(servings: 4) == "Ingredients · serves 4")
+    }
+
+    /// The bug this fixes: "1,5" typed in a comma region was thrown away.
+    @Test("a typed amount is read in the phone's own style")
+    func amounts() {
+        let france = Locale(identifier: "fr_FR")
+        let us = Locale(identifier: "en_US")
+        #expect(AmountText.parse("1,5", locale: france) == 1.5)
+        #expect(AmountText.parse("1.5", locale: us) == 1.5)
+        #expect(AmountText.parse(" 550 ", locale: us) == 550)
+        #expect(AmountText.parse("0", locale: us) == 0, "0 means left out, and is an answer")
+        #expect(AmountText.parse("", locale: us) == nil)
+        #expect(AmountText.parse("abc", locale: us) == nil)
+        #expect(AmountText.parse("-2", locale: us) == nil)
+        #expect(AmountText.format(1.5, locale: france) == "1,5")
+        #expect(AmountText.format(1_000, locale: us) == "1000")
+    }
+}
+

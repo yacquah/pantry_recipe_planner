@@ -91,7 +91,8 @@ struct BrandMatchingTests {
         }
 
         func recipe(_ name: String, _ lines: [(Int64, Double, String)]) throws {
-            let id = try db.run("INSERT INTO recipe (name, servings) VALUES (?, 2)", [.text(name)])
+            let id = try db.run("INSERT INTO recipe (name, name_key, servings) VALUES (?, ?, 2)",
+                                [.text(name), .text(NameKey.normalize(name))])
             for (ingredient, qty, unit) in lines {
                 try db.run("""
                     INSERT INTO recipe_ingredient (recipe_id, ingredient_id, qty, unit)

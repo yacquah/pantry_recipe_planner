@@ -129,7 +129,7 @@ struct RecipeDetailView: View {
                                                       ingredients: ingredients)
         return VStack(spacing: 8) {
             Button {
-                planning = store.plan(forRecipe: match.recipe)
+                planning = store.plan(recipeId: match.recipeId)
             } label: {
                 Label("Cook this", systemImage: "frying.pan")
                     .font(.headline)

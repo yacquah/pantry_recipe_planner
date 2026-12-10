@@ -115,7 +115,10 @@ struct ExpiryBadge: Equatable {
     // on the phone's calendar. Both are then counted in UTC, where every day
     // is 24 hours long, so a clock change can never make a day count twice.
 
-    private static func days(from today: Date, to date: String, calendar: Calendar) -> Int? {
+    /// Days from today to a stored date, counted as above. Internal rather
+    /// than private so the Recipes tab's "due soon" line counts days the
+    /// same way the badges do.
+    static func days(from today: Date, to date: String, calendar: Calendar) -> Int? {
         guard let start = civilDay(today, calendar: calendar),
               let end = civilDay(date) else { return nil }
         return utc.dateComponents([.day], from: start, to: end).day

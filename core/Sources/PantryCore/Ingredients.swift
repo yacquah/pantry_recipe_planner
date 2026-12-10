@@ -117,8 +117,9 @@ public struct Ingredients {
 
     // MARK: - Reading
 
-    /// Every ingredient something still uses — a product, or a recipe line —
-    /// with the ones in stock first.
+    /// Every ingredient something still uses — a product, or a line of a
+    /// recipe that hasn't been deleted — with the ones in stock first. A
+    /// typo in a deleted recipe therefore drops off too.
     ///
     /// Derived rather than cleaned up: an ingredient nothing points at any
     /// more (a typo, replaced) simply stops appearing, and no code has to
@@ -135,7 +136,9 @@ public struct Ingredients {
                                    OR b.unknown_events > 0)) AS in_stock
               FROM ingredient i
              WHERE EXISTS (SELECT 1 FROM product p WHERE p.ingredient_id = i.id)
-                OR EXISTS (SELECT 1 FROM recipe_ingredient ri WHERE ri.ingredient_id = i.id)
+                OR EXISTS (SELECT 1 FROM recipe_ingredient ri
+                             JOIN recipe r ON r.id = ri.recipe_id
+                            WHERE ri.ingredient_id = i.id AND r.archived_at IS NULL)
              ORDER BY in_stock DESC, i.name COLLATE NOCASE, i.id
             """).compactMap(Self.choice)
     }

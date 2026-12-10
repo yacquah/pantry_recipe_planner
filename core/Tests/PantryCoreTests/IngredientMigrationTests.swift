@@ -76,7 +76,7 @@ struct IngredientMigrationTests {
             let cooksBefore = try cooks(db)
             #expect(cooksBefore.count == 2)
 
-            let applied = try db.migrate()
+            let applied = try db.migrate(through: 7)
             #expect(applied.map(\.version) == [7])
 
             #expect(try balances(db) == balancesBefore, "no lot's balance changes")
