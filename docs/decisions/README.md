@@ -29,6 +29,7 @@ the **rejected options**: three months from now the useful question is never
 | 011 | [Correcting a fact is not recording an event](011-corrections.md) | Accepted |
 | 012 | [Where food is kept is asked, with a recommendation](012-where-food-is-kept.md) | Accepted |
 | 013 | [Ingredients are a thing of their own](013-ingredients.md) | Accepted |
+| 014 | [Recipes are written in the app](014-recipes-in-the-app.md) | Accepted |
 
 ## Candidates queued
 

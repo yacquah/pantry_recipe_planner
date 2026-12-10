@@ -137,3 +137,35 @@ begins. A migration that needs foreign keys off (rebuilding a table others
 point at) depends on that, because `PRAGMA foreign_keys` does nothing inside
 an open transaction.
 
+## Addendum 2, 2026-12-10: rebuilding a table others point at
+
+Migration 008 had to rebuild `recipe`, to change a constraint SQLite won't
+alter in place. `pantry_event.recipe_id` points at it, and so does
+`recipe_ingredient.recipe_id`, with `ON DELETE CASCADE`. The first plan ran
+the usual twelve steps (create new, copy, drop old, rename) inside the
+runner's transaction, with `PRAGMA defer_foreign_keys = ON`. A review caught
+why that would have been a disaster:
+
+- **`DROP TABLE` on a parent runs an implicit `DELETE` first,** and with
+  foreign keys on, that `DELETE` fires every `ON DELETE` action pointing at
+  the table. Dropping the old `recipe` would have emptied `recipe_ingredient`
+  inside a transaction that then committed cleanly.
+- **`defer_foreign_keys` defers the *checks*, never the *actions*.** The
+  cascade would still have run.
+- **`PRAGMA foreign_keys = OFF` does nothing inside an open transaction,**
+  so it can't simply be added to the migration file.
+
+**Decision.** A migration whose first line is `-- pantry:foreign-keys-off` is
+run differently:
+1. keys off, before `BEGIN`;
+2. the script;
+3. `PRAGMA foreign_key_check`: any orphan rolls the whole migration back;
+4. the version bump, then commit;
+5. keys back on, even on failure.
+
+The marker is opt-in, because every other migration is safer with the keys
+on. Each migration still commits before the next starts, which this depends
+on. A tester jumping from 006 to 008 runs 007 and 008 in one launch, and a
+test does exactly that, checking that every recipe line and cooking event
+survives and that the keys come back on.
+
