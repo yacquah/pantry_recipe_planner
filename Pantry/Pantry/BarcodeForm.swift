@@ -51,6 +51,21 @@ struct BarcodeForm {
     var name: String
     var brand: String
 
+    /// Every brand the lookup listed, for working out the food's name — the
+    /// field above shows only the first (ADR 013).
+    let lookupBrands: [String]
+
+    /// The "Counts as" row (ADR 013). Only a new product uses it: a known
+    /// one keeps the food it already counts as.
+    var countsAs = CountsAs()
+
+    /// What the row settled on, set by the form as it saves. Nil leaves it
+    /// to capture, which applies the same default the row shows.
+    var ingredient: IngredientRef?
+
+    /// What a known product already counts as, to show on a repeat scan.
+    let knownIngredient: String?
+
     /// Whether this product is already in the pantry. If it is, its identity
     /// came from the barcode — name, brand and unit are the product's, and
     /// the form only asks about this purchase.
@@ -111,11 +126,14 @@ struct BarcodeForm {
         var size: Double?
         var units = 1
         var shelfLifeClass: String?
+        var lookupBrands: [String] = []
+        var knownIngredient: String?
 
         switch draft {
         case .known(let product, _, _):
             name = product.name
             brand = product.brand ?? ""
+            knownIngredient = product.ingredientName
             unit = product.baseUnit
             size = product.lastSizePerUnit
             units = product.lastUnitsPerContainer ?? 1
@@ -123,6 +141,7 @@ struct BarcodeForm {
         case .found(let proposal, _, _, _):
             name = proposal.name ?? ""
             brand = proposal.brand ?? ""
+            lookupBrands = proposal.brands
             unit = proposal.size?.baseUnit
             size = proposal.size?.sizePerUnit
             units = proposal.size?.unitsPerContainer ?? 1
@@ -142,6 +161,8 @@ struct BarcodeForm {
 
         self.name = name
         self.brand = brand
+        self.lookupBrands = lookupBrands
+        self.knownIngredient = knownIngredient
         self.isKnown = isKnown
         self.fixedUnit = isKnown ? unit : nil
         self.unit = unit ?? "g"
@@ -178,6 +199,14 @@ struct BarcodeForm {
 
     var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
     var canSave: Bool { !trimmedName.isEmpty }
+
+    /// The brands to drop from the front of the name when working out the
+    /// food: whatever is in the Brand field now, then every one the lookup
+    /// listed. Edited or not, the field is what the person sees.
+    var suggestionBrands: [String] {
+        let typed = brand.trimmingCharacters(in: .whitespaces)
+        return ([typed] + lookupBrands).filter { !$0.isEmpty }
+    }
 
     /// The size of one piece, if it reads as a positive number.
     var sizePerUnit: Double? {
@@ -254,7 +283,9 @@ struct BarcodeForm {
             // would store the same suggestion for a nil, but it works it out
             // from the product's class as saved — and a form should save
             // exactly the place it showed, not trust two copies to agree.
-            storedIn: location.rawValue
+            storedIn: location.rawValue,
+            // A known product keeps its own food, whatever is sent.
+            ingredient: isKnown ? nil : ingredient
         )
     }
 

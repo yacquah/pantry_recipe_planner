@@ -10,7 +10,7 @@ whoever is building the thing, not for someone browsing it.
 
 ## Where things stand
 
-Design is settled: the spec, twelve decision records and the schema are done.
+Design is settled: the spec, thirteen decision records and the schema are done.
 The engine is complete. The app is three tabs and can both read and write.
 
 **The loop is closed** — food can be added, be reminded about, be cooked, and
@@ -29,6 +29,15 @@ unit nobody recorded, the label date — and the page records opening or
 freezing it, splitting off part of a lot that holds several. Nothing edits the
 ledger; a wrong amount is still put right by a recount.
 
+**Recipes count every brand** (ADR 013). An ingredient is a row of its own:
+every product belongs to one, and recipe lines ask for ingredients, so the
+Tesco bag counts when the Tilda one runs out. Each add form has a "Counts as"
+row, which fills itself in only when the whole cleaned-up name is a food you
+already have; a partial match ("Coconut Milk" ending in "Milk") is offered
+as a chip and never applied by itself. The item's edit sheet re-links, and
+the picker renames a food everywhere at once. Writing recipes in the app is
+the next PR; until then the four sample recipes are the only ones.
+
 ### What the engine answers
 
 | Capability | Where it lives |
@@ -43,6 +52,7 @@ ledger; a wrong amount is still put right by a recount.
 | What is on hand, how much, how far through it you are | `pantry inventory` |
 | Barcode keys, label sizes, and what Open Food Facts proposes (ADR 010) | `pantry lookup BARCODE` |
 | Corrections: product facts, label dates, opening and freezing, lot splits (ADR 011) | `Corrections` — the app only; no CLI command yet |
+| Ingredients: what a product counts as, every brand of one food together (ADR 013) | `Ingredients`; `pantry capture` links by the suggestion's default |
 
 ### Three refusals the UI makes
 
@@ -50,7 +60,9 @@ All the same rule, and all easy to undo by accident later:
 
 - A quantity bar renders **nothing** rather than empty when the amount is
   unknown. An empty bar states a measurement nobody has taken.
-- An ingredient reads **"have unknown"**, never "have 0".
+- An ingredient reads **"have unknown"**, never "have 0" — and one that has
+  never been bought reads **"not in your pantry"**, a question in purple,
+  never "not enough". Nothing recorded is not none in the kitchen.
 - **"Running low" stays empty in a full cupboard** rather than ranking its
   emptiest shelf. Threshold is `Inventory.lowThreshold` (0.35) — a heuristic to
   tune against a real kitchen, like spec §5's lead time, not a derived truth.
@@ -119,6 +131,10 @@ All the same rule, and all easy to undo by accident later:
       starter seed. Nothing in the CLI or the app can record a weighing, so
       spec §4's "weigh the whole lot" step does not exist.
 - [ ] **Adding recipes in the app.** Four are seeded; there is no editor.
+      Half done: PR 1 (ingredients, ADR 013) is in. PR 2 is the editor, the
+      cook sheet's servings and "used different amounts", recipes that use
+      food due soon ranked first, and migration 008 rebuilding `recipe`
+      with foreign keys switched off.
 - [ ] **A shelf-life hint from Open Food Facts.** A new product's Keeps field
       starts at "Not sure yet". Open Food Facts' categories could suggest a
       class — maybe. It would be a hint on the form, under the same
@@ -147,11 +163,11 @@ prove.
 
 | Where | Framework | Covers | Command |
 |---|---|---|---|
-| `core/Tests/PantryCoreTests/` | Swift Testing | 158 tests, 26 suites — every rule, including barcode keys, label sizes, the lookup, corrections and where food is kept | `swift test --package-path core` |
-| `Pantry/PantryTests/` | Swift Testing | 128 tests — the store (opening, migrating, every write path, corrections, barcode lookups, moving a lot), the double-scan guard, the scan box's geometry, the design system's expiry badge, icons and symbol names, the Pantry shelf's chips, search and sorting, the Today cards' sentences, the Recipes tab's wording, and Stored in following Keeps | `xcodebuild test … -only-testing:PantryTests` |
-| `Pantry/PantryUITests/` | XCTest | Tab wiring, the capture sheet, the long-press menu, filtering by place, correcting an item from its page, the Recipes tiles and pages, the Stored in question — 13 tests, plus a launch test that runs in four configurations | `xcodebuild test … -only-testing:PantryUITests` |
+| `core/Tests/PantryCoreTests/` | Swift Testing | 201 tests, 34 suites — every rule, including barcode keys, label sizes, the lookup, corrections, where food is kept, ingredients across brands, and migration 007 on a populated v6 database | `swift test --package-path core` |
+| `Pantry/PantryTests/` | Swift Testing | 139 tests — the store (opening, migrating, every write path, corrections, barcode lookups, moving a lot, linking and renaming ingredients), the double-scan guard, the scan box's geometry, the design system's expiry badge, icons and symbol names, the Pantry shelf's chips, search and sorting, the Today cards' sentences, the Recipes tab's wording, Stored in following Keeps, and the "Counts as" row's rules | `xcodebuild test … -only-testing:PantryTests` |
+| `Pantry/PantryUITests/` | XCTest | Tab wiring, the capture sheet, the long-press menu, filtering by place, correcting an item from its page, the Recipes tiles and pages, the Stored in question, "Counts as" following the name — 14 tests, plus a launch test that runs in four configurations | `xcodebuild test … -only-testing:PantryUITests` |
 
-A full app run is 145 test runs. Run the UI tests with
+A full app run is 157 test runs. Run the UI tests with
 `-parallel-testing-enabled NO`: on this machine parallel clones have hung, and
 the suites import the starter pantry only into an empty one, so their order
 matters.
@@ -315,6 +331,14 @@ was coded until the ambiguity was gone.
 | Wireframes from real SwiftUI | Three directions rendered in the simulator on fake data; Yaw mixed two of them, then saw the mix again before any code. Choosing from pictures of the actual toolkit left nothing to translate |
 | Where food is kept, ADR 012 | Migration 006 adds `lot.stored_in` and sorts every existing lot; asked at capture with a recommendation, and the freezer and the frozen state kept as one fact. Reverses ADR 006's cut, because Yaw wanted to browse by place |
 | A design system, then three screens at once | Theme, badges, icons and chips first, so the Pantry, Recipes and Add screens could be built on separate branches in parallel and merged without conflicts; 145 app test runs together |
+
+**Ingredients — 10 December**
+
+| Milestone | What it settled |
+|---|---|
+| Three review rounds before any code | A name-string join became an `ingredient` table (ADR 013); the end-of-name match became "fill in only a whole match"; `name_key()` stayed out of the schema; the recipe-table rebuild moved to its own PR because `defer_foreign_keys` would have let `ON DELETE CASCADE` wipe every recipe line |
+| Migration 007, and a backup before every migration | One food per cleaned name, every product linked, recipe lines merged by food; the runner copies the database beside itself first and stops if it can't (ADR 009 addendum). Tested on a populated v6 fixture: balances and cooking history identical before and after; checks 158 → 201 |
+| "Counts as" on every add and edit form | Whole match filled in, partial match a chip, the picker searches either way round and renames a food everywhere |
 
 ---
 

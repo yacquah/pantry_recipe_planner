@@ -17,8 +17,7 @@ struct CheckpointTests {
         init(_ db: Database) throws {
             self.db = db
             try db.migrate()
-            productId = try db.run(
-                "INSERT INTO product (canonical_name, base_unit) VALUES ('Test rice','g')")
+            productId = try db.insertTestProduct("Test rice")
             lotId = try db.run(
                 "INSERT INTO lot (product_id, acquired_on) VALUES (?, '2026-01-01')",
                 [.int(productId)])

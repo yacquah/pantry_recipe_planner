@@ -84,10 +84,13 @@ struct OpenFoodFactsFoundTests {
     func nutella() async throws {
         let outcome = await replaying(body: Recorded.nutella).lookUp("3017620422003")
         let proposal = try #require(outcome.proposal)
+        // The form shows the first brand; the whole list is kept for
+        // working out the food's name (ADR 013).
         #expect(proposal == ProductProposal(
             name: "Nutella", brand: "Nutella",
             size: PackageSize(baseUnit: "g", sizePerUnit: 400),
-            printedQuantity: "400 g e"))
+            printedQuantity: "400 g e",
+            brands: ["Nutella", "Ferrero"]))
         #expect(outcome.payload == Recorded.nutella, "the body, verbatim")
     }
 

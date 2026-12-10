@@ -23,6 +23,24 @@ SET NAMES utf8mb4;
 
 
 -- ---------------------------------------------------------------------------
+-- ingredient — the food itself, as a recipe names it (ADR 013). Every brand
+-- and pack size of basmati rice is one ingredient, so a recipe sees every bag.
+-- ---------------------------------------------------------------------------
+CREATE TABLE ingredient (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  name          VARCHAR(160)    NOT NULL,
+  -- NameKey.normalize(name), computed by the app and STORED: never derived
+  -- by the database, so both stores compare names by one rule and this file
+  -- needs no function the device registers for itself.
+  name_key      VARCHAR(160)    NOT NULL,
+  default_unit  ENUM('g','ml','count') NULL,   -- a suggestion for recipe lines
+  created_at    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_ingredient_key (name_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+
+-- ---------------------------------------------------------------------------
 -- product — the canonical identity of a food, independent of packaging.
 -- ---------------------------------------------------------------------------
 CREATE TABLE product (
@@ -54,10 +72,17 @@ CREATE TABLE product (
   -- what actually enforces one row per (name, brand).
   brand_key         VARCHAR(80) GENERATED ALWAYS AS (COALESCE(brand,'')) STORED,
 
+  -- The food this product is (ADR 013). Required: a product no recipe can
+  -- find is a bug. (The device adds it to an existing table, where NOT NULL
+  -- is impossible, so triggers enforce it there; here it is just NOT NULL.)
+  ingredient_id     BIGINT UNSIGNED NOT NULL,
+
   PRIMARY KEY (id),
   UNIQUE KEY uq_product_identity (canonical_name, brand_key),
   KEY ix_product_review (needs_review),
+  KEY ix_product_ingredient (ingredient_id),
 
+  CONSTRAINT fk_product_ingredient FOREIGN KEY (ingredient_id) REFERENCES ingredient(id),
   CONSTRAINT ck_product_countable_kind
     CHECK (countable_kind IS NULL OR base_unit = 'count')
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -87,18 +112,19 @@ CREATE TABLE recipe (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE recipe_ingredient (
-  recipe_id   BIGINT UNSIGNED NOT NULL,
+  recipe_id      BIGINT UNSIGNED NOT NULL,
   -- A real foreign key, not a free-text ingredient string. This is the payoff
-  -- of cutting recipe import (ADR 006): recipes are authored against products
-  -- that already exist, so v1 never has to parse "1 large onion, diced" and
-  -- never has to decide whether jasmine substitutes for basmati.
-  product_id  BIGINT UNSIGNED NOT NULL,
-  qty         DECIMAL(12,3)   NOT NULL,
-  unit        ENUM('g','ml','count') NOT NULL,   -- base units; cups stay in the UI
-  PRIMARY KEY (recipe_id, product_id),
-  KEY ix_ri_product (product_id),
-  CONSTRAINT fk_ri_recipe  FOREIGN KEY (recipe_id)  REFERENCES recipe(id) ON DELETE CASCADE,
-  CONSTRAINT fk_ri_product FOREIGN KEY (product_id) REFERENCES product(id),
+  -- of cutting recipe import (ADR 006): recipes are authored against foods
+  -- that already exist, so v1 never has to parse "1 large onion, diced".
+  -- An INGREDIENT, not a product (ADR 013), so every brand counts — but
+  -- jasmine is still not basmati: substitution stays cut.
+  ingredient_id  BIGINT UNSIGNED NOT NULL,
+  qty            DECIMAL(12,3)   NOT NULL,
+  unit           ENUM('g','ml','count') NOT NULL,   -- base units; cups stay in the UI
+  PRIMARY KEY (recipe_id, ingredient_id),
+  KEY ix_ri_ingredient (ingredient_id),
+  CONSTRAINT fk_ri_recipe     FOREIGN KEY (recipe_id)     REFERENCES recipe(id) ON DELETE CASCADE,
+  CONSTRAINT fk_ri_ingredient FOREIGN KEY (ingredient_id) REFERENCES ingredient(id),
   CONSTRAINT ck_ri_qty_positive CHECK (qty > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

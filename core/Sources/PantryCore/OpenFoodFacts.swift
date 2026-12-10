@@ -11,6 +11,12 @@ public struct ProductProposal: Sendable, Equatable {
     public let name: String?
     public let brand: String?
 
+    /// Every brand Open Food Facts lists — "Tesco, Tesco Finest" is two —
+    /// with `brand`, the first, among them. The form shows one brand, but
+    /// working out the food's name tries them all (`IngredientName.clean`):
+    /// the name on the pack may start with any of them.
+    public let brands: [String]
+
     /// Nil whenever the size could not be read with confidence — see
     /// `PackageSize.parse`.
     public let size: PackageSize?
@@ -24,10 +30,12 @@ public struct ProductProposal: Sendable, Equatable {
         name: String? = nil,
         brand: String? = nil,
         size: PackageSize? = nil,
-        printedQuantity: String? = nil
+        printedQuantity: String? = nil,
+        brands: [String]? = nil
     ) {
         self.name = name
         self.brand = brand
+        self.brands = brands ?? (brand.map { [$0] } ?? [])
         self.size = size
         self.printedQuantity = printedQuantity
     }
@@ -180,11 +188,10 @@ public struct OpenFoodFacts: Sendable {
         // "Nutella, Ferrero" is a brand and then its owner. The first entry
         // is the one printed on the jar, which is the one a person will
         // recognise.
-        let brand = (product["brands"] as? String)?
+        let brands = ((product["brands"] as? String)?
             .split(separator: ",")
-            .lazy
-            .compactMap { nonEmpty(String($0)) }
-            .first
+            .compactMap { nonEmpty(String($0)) }) ?? []
+        let brand = brands.first
 
         // Verbatim, so not trimmed — only an entirely blank field is dropped,
         // because that is not a printed quantity, it is the absence of one.
@@ -198,7 +205,8 @@ public struct OpenFoodFacts: Sendable {
         let size = printed.flatMap(PackageSize.parse)
             ?? structuredSize(product["product_quantity"], unit: product["product_quantity_unit"])
 
-        return ProductProposal(name: name, brand: brand, size: size, printedQuantity: printed)
+        return ProductProposal(name: name, brand: brand, size: size, printedQuantity: printed,
+                               brands: brands)
     }
 
     /// Open Food Facts' parsed quantity, from `product_quantity` and

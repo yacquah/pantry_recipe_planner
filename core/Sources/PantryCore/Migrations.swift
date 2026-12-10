@@ -19,6 +19,7 @@ public enum Migrations {
         case unnumbered(String)
         case duplicate(Int)
         case databaseIsNewerThanApp(database: Int, app: Int)
+        case backupFailed(String)
 
         public var description: String {
             switch self {
@@ -33,6 +34,13 @@ public enum Migrations {
                     this database is at schema version \(database) but this build \
                     only knows about \(app). It was written by a newer version of \
                     the app; opening it now risks corrupting data.
+                    """
+            case .backupFailed(let reason):
+                return """
+                    Couldn't save a backup of your pantry before updating it, so \
+                    nothing was changed. This usually means the phone is low on \
+                    storage — free up some space and open the app again. \
+                    (\(reason))
                     """
             }
         }
@@ -96,8 +104,13 @@ extension Database {
     /// Applies only migrations newer than the version already recorded, so a
     /// fresh install runs all of them, a partially upgraded one runs the
     /// remainder, and an up-to-date one runs nothing and returns [].
+    ///
+    /// `through` stops at a version, the way an older build would have left
+    /// the file; tests use it to build a database from before a migration.
+    /// `backupDirectory` is where the pre-migration copy goes, and defaults
+    /// to the database's own folder.
     @discardableResult
-    public func migrate() throws -> [Migration] {
+    public func migrate(through target: Int? = nil, backupDirectory: URL? = nil) throws -> [Migration] {
         let available = try Migrations.all()
         let latest = available.last?.version ?? 0
         let current = try schemaVersion
@@ -109,12 +122,26 @@ extension Database {
             throw Migrations.Failure.databaseIsNewerThanApp(database: current, app: latest)
         }
 
+        let pending = available.filter { $0.version > current && $0.version <= (target ?? latest) }
+        guard !pending.isEmpty else { return [] }
+
+        // A copy of the file as it was, before anything touches it. Only a
+        // database that already has a schema has anything to lose — version
+        // 0 is a file created a moment ago — and a failed copy stops the
+        // migration: changing someone's pantry without a way back is the one
+        // outcome worse than not opening it.
+        if current > 0 {
+            try backUp(atVersion: current, into: backupDirectory)
+        }
+
         var applied: [Migration] = []
-        for migration in available where migration.version > current {
-            // The schema change and the version bump go in ONE transaction. If
-            // a migration fails halfway, both roll back together — otherwise
-            // the database could end up half-changed while claiming to be a
-            // version it is not, which is unrecoverable without a backup.
+        for migration in pending {
+            // The schema change and the version bump go in ONE transaction,
+            // and each migration gets its own, committed before the next
+            // begins. If a migration fails halfway, both roll back together —
+            // otherwise the database could end up half-changed while claiming
+            // to be a version it is not, which is unrecoverable without a
+            // backup.
             try transaction {
                 try executeScript(migration.sql)
                 // PRAGMA takes no bound parameters, so this is interpolated.
@@ -124,5 +151,53 @@ extension Database {
             applied.append(migration)
         }
         return applied
+    }
+
+    /// How many pre-migration copies to keep. Each is a whole copy of the
+    /// pantry, so they cannot be allowed to pile up one per version forever.
+    static let backupsKept = 2
+
+    /// Copies the database to `<name>-v<version>.bak.sqlite` beside it.
+    ///
+    /// `VACUUM INTO` writes a clean, complete copy through SQLite itself, so
+    /// it is consistent even mid-session, and it runs outside any
+    /// transaction — which is why it happens before the migrations start.
+    ///
+    /// Two traps, both handled here. The target is an absolute path: a
+    /// relative one resolves against the process's working directory, which
+    /// on iOS is not the app's folder. And `VACUUM INTO` refuses a file that
+    /// already exists, so a copy of the same version is removed first —
+    /// otherwise a migration that failed once could never be retried.
+    func backUp(atVersion version: Int, into directory: URL? = nil) throws {
+        guard path != ":memory:", !path.isEmpty, !path.hasPrefix("file::memory:") else { return }
+
+        let file = URL(fileURLWithPath: path)
+        let folder = directory ?? file.deletingLastPathComponent()
+        let stem = file.deletingPathExtension().lastPathComponent
+        let target = folder.appendingPathComponent("\(stem)-v\(version).bak.sqlite")
+
+        do {
+            try? FileManager.default.removeItem(at: target)
+            try run("VACUUM INTO ?", [.text(target.path)])
+        } catch {
+            throw Migrations.Failure.backupFailed("\(error)")
+        }
+
+        // Keep the newest few, by version. A failure to tidy up is not a
+        // reason to stop the migration — the copy that matters exists.
+        let prefix = "\(stem)-v"
+        let suffix = ".bak.sqlite"
+        let older = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .compactMap { name -> (Int, String)? in
+                guard name.hasPrefix(prefix), name.hasSuffix(suffix),
+                      let number = Int(name.dropFirst(prefix.count).dropLast(suffix.count))
+                else { return nil }
+                return (number, name)
+            }
+            .sorted { $0.0 > $1.0 }
+            .dropFirst(Self.backupsKept)
+        for (_, name) in older {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
     }
 }

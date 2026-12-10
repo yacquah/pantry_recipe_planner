@@ -25,6 +25,12 @@ final class PantryStore {
 
     /// What can be cooked tonight, four-state verdicts intact.
     private(set) var recipes: [RecipeMatch] = []
+
+    /// Every food something still uses, in stock first (ADR 013) — the
+    /// picker's list, and what "Counts as" suggestions are made from. Held
+    /// rather than read on demand so a suggestion can follow each keystroke
+    /// in the name field without a database read per letter.
+    private(set) var ingredients: [IngredientChoice] = []
     /// What iOS should have pending. Kept here so the screen can say what the
     /// app will actually do, rather than implying it from a bell icon.
     private(set) var alerts: [ExpiryAlert] = []
@@ -123,6 +129,7 @@ final class PantryStore {
         runningLow = try inventory.runningLow(limit: 3)
         needsAttention = try inventory.needingAttention()
         recipes = try Matcher(db: database).cookTonight()
+        ingredients = try Ingredients(db: database).choices()
         errorMessage = nil
         hasLoaded = true
 
@@ -343,6 +350,32 @@ final class PantryStore {
         guard let database else { return [] }
         return (try? Corrections(db: database).sameNameElsewhere(
             name: name, brand: brand, excluding: productId)) ?? []
+    }
+
+    // MARK: - Ingredients (ADR 013)
+
+    /// Where "Counts as" starts for a product with this name: filled in only
+    /// for a whole-name match, offered for a partial one, otherwise new.
+    func suggestIngredient(name: String, brands: [String]) -> IngredientSuggestion {
+        Ingredients.suggest(name: name, brands: brands, among: ingredients)
+    }
+
+    /// What a product counts as now. Nil if the database can't be read.
+    func ingredient(ofProduct productId: Int64) -> IngredientChoice? {
+        guard let database else { return nil }
+        return try? Ingredients(db: database).ingredient(ofProduct: productId)
+    }
+
+    /// Moves a product to another food — the edit sheet's "Counts as".
+    @discardableResult
+    func linkProduct(_ productId: Int64, to ref: IngredientRef) -> Bool {
+        correct { try Ingredients(db: $0).link(productId: productId, to: ref) }
+    }
+
+    /// Renames a food everywhere it is used; refuses a name already taken.
+    @discardableResult
+    func renameIngredient(_ id: Int64, to name: String) -> Bool {
+        correct { try Ingredients(db: $0).rename(id, to: name) }
     }
 
     /// The date printed on this lot's label, and which kind of date it is.

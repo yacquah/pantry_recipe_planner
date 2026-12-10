@@ -139,16 +139,30 @@ struct RecipeWordingTests {
         }
     }
 
-    // MARK: Units
+    // MARK: Not in your pantry (ADR 013)
 
-    @Test("a name whose rows disagree on the unit gets none rather than a guess")
-    func baseUnits() {
-        let units = RecipeWording.baseUnits([
-            (name: "Rice", unit: "g"), (name: "Rice", unit: "g"),
-            (name: "Olive oil", unit: "ml"), (name: "Olive oil", unit: "g"),
-            (name: "Mystery", unit: nil),
-        ])
-        #expect(units == ["Rice": "g"])
+    /// Nothing recorded is not none in the kitchen: a question, never "0".
+    @Test("a food nobody has bought is asked about, not called short")
+    func notInPantry() {
+        let plantain = ingredient("Plantain", need: 2, unit: "count", have: nil, haveUnit: nil,
+                                  .cannotTell, reason: Matcher.notInPantry)
+        #expect(plantain.isNotInPantry)
+        #expect(RecipeWording.comparison(plantain) == "need 2 count · not in your pantry")
+        #expect(RecipeWording.reason(verdict: .cannotTell, ingredients: [plantain])
+                == "Any Plantain? It isn't in your pantry yet")
+        #expect(RecipeWording.cookBlockedReason(verdict: .cannotTell, ingredients: [plantain])
+                == "Add some Plantain to your pantry first — there's no record of any.")
+    }
+
+    /// The app recognises the phrase by comparing it with PantryCore's, so
+    /// the two are pinned together here: the matcher's own answer for an
+    /// ingredient with no products must be the one the wording looks for.
+    @Test("the wording recognises the matcher's own reason")
+    func notInPantryPhrase() {
+        let (status, reason) = Matcher.judgeAcross(need: 1, needUnit: "count", sources: [])
+        let facts = IngredientFacts(name: "Plantain", needQty: 1, needUnit: "count",
+                                    haveQty: nil, haveUnit: nil, status: status, reason: reason)
+        #expect(facts.isNotInPantry)
     }
 }
 
@@ -236,7 +250,7 @@ struct StarterRecipesTests {
     func basmati() throws {
         try withStarterStore { store in
             let match = try #require(store.recipes.first { $0.recipe == "Basmati side" })
-            let facts = match.facts(units: store.recipeUnits)
+            let facts = match.facts
             #expect(match.verdict == .cannotTell)
             #expect(RecipeWording.reason(verdict: match.verdict, ingredients: facts)
                     == "Enough Basmati rice? Need 250 g · have unknown")
@@ -248,8 +262,7 @@ struct StarterRecipesTests {
     func wingsInTheirUnit() throws {
         try withStarterStore { store in
             let match = try #require(store.recipes.first { $0.recipe == "Noodle bowl" })
-            let wings = try #require(match.facts(units: store.recipeUnits)
-                .first { $0.name == "Chicken wing pieces" })
+            let wings = try #require(match.facts.first { $0.name == "Chicken wings" })
             #expect(RecipeWording.comparison(wings) == "need 200 g · have 10 count")
         }
     }

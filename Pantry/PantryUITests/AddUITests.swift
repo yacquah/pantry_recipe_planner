@@ -168,4 +168,37 @@ final class AddUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 5), "\(name) is under Recently added")
         XCTAssertTrue(row.label.contains("Freezer"), "and says where it went: \(row.label)")
     }
+
+    /// "Counts as" (ADR 013), with the starter pantry's foods to match
+    /// against: a whole match fills in, a partial one is only offered, and
+    /// the offer applies when tapped. The rules are `CountsAsTests`; this is
+    /// the wiring — that the row follows the name as it is typed.
+    @MainActor
+    func testCountsAsFillsAWholeMatchAndOnlyOffersAPartialOne() throws {
+        let app = openManualForm()
+        let name = app.textFields["Name"]
+        name.tap()
+        name.typeText("Tomato Paste 400g")
+
+        // Found by identifier among every element rather than as a button:
+        // the row folds its label, badge and value into one element, and a
+        // Form decides for itself what kind of element that reports as.
+        let row = app.descendants(matching: .any)["counts-as"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertEqual(row.value as? String, "Tomato paste",
+                       "the size comes off, and what is left is a food you have")
+        XCTAssertFalse(app.descendants(matching: .any)["counts-as-offer"].exists)
+
+        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 20))
+        name.typeText("Smoked Honey")
+        XCTAssertEqual(row.value as? String, "new food, Smoked Honey",
+                       "smoked honey isn't assumed to be honey")
+        let offer = app.descendants(matching: .any)["counts-as-offer"]
+        XCTAssertTrue(offer.waitForExistence(timeout: 5), "but honey is offered")
+        XCTAssertTrue(offer.label.contains("Honey?"), offer.label)
+
+        offer.tap()
+        XCTAssertEqual(row.value as? String, "Honey", "a tap is what links it")
+        XCTAssertFalse(offer.exists)
+    }
 }

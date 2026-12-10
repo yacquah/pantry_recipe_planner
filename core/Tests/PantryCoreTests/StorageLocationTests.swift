@@ -1,10 +1,6 @@
 import Testing
 import Foundation
-// @testable for one thing only: StarterData.script(), so the starter file can
-// be loaded into a database from before migration 006 — something the public
-// `load` cannot do, because it also fills in places, a column that database
-// does not have yet.
-@testable import PantryCore
+import PantryCore
 
 /// The rule that recommends a place. Pure, so every case is checked here
 /// without a database, including the ones no real pantry has yet.
@@ -78,16 +74,6 @@ struct LocationRecommendationTests {
 @Suite("Migration 006 — where the food already in the kitchen is kept")
 struct StorageMigrationTests {
 
-    /// Applies migrations up to `version` and stops, the way an older build
-    /// would have left the file.
-    private func migrate(_ db: Database, upTo version: Int) throws {
-        for migration in try Migrations.all() where migration.version <= version {
-            try db.transaction {
-                try db.executeScript(migration.sql)
-                try db.executeScript("PRAGMA user_version = \(migration.version)")
-            }
-        }
-    }
 
     private func place(_ db: Database, lot: Int64) throws -> String? {
         try db.query("SELECT stored_in FROM lot WHERE id = ?", [.int(lot)]).first?.string("stored_in")
@@ -96,8 +82,11 @@ struct StorageMigrationTests {
     @Test("every lot in the starter pantry is given its recommended place")
     func backfillsTheStarterPantry() throws {
         try withTemporaryDatabase { db in
-            try migrate(db, upTo: 5)
-            try db.transaction { try db.executeScript(try StarterData.script()) }
+            // The starter pantry as it was before ingredients (ADR 013): the
+            // bundled file is written for the current schema, and this
+            // database stops at version 5.
+            try db.migrate(through: 5)
+            try db.transaction { try db.executeScript(try fixtureSQL("starter_pantry_v6")) }
 
             // Two lots the starter pantry has no example of: a sealed
             // perishable, and an opened jar that keeps until opened.
@@ -110,7 +99,7 @@ struct StorageMigrationTests {
                        (13, 13, '2026-11-01', 1, '2026-11-24', 0);
                 """)
 
-            let applied = try db.migrate()
+            let applied = try db.migrate(through: 6)
             #expect(applied.map(\.version) == [6], "only the new migration runs")
 
             #expect(try place(db, lot: 11) == "freezer", "the wings are frozen")

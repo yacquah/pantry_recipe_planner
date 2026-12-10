@@ -113,3 +113,27 @@ path and a broken migration breaks here first, where it is cheap.
   through `sqlite3_exec`. Both behaviours are pinned by checks.
 - Revisit if: the phase 2 server arrives, at which point device and server
   schemas need coordinated versioning rather than one number per database.
+
+## Addendum, 2026-12-10: a backup before every migration
+
+Added with migration 007 (ADR 013), the first migration to rebuild a table
+on a real phone. It adds to the decision above and changes none of it.
+
+Before applying anything to a database that already has a schema, the runner
+copies the file with `VACUUM INTO` to `<name>-v<version>.bak.sqlite` beside
+it. If the copy fails, nothing is migrated: changing someone's pantry with no
+way back is worse than not opening it, and the error says the likely cause,
+low storage. Three traps are handled and tested:
+- **The path is absolute**, next to the database. A relative one resolves
+  against the process's working directory, which on iOS isn't the app's
+  folder.
+- **An old copy of the same version is removed first.** `VACUUM INTO` refuses
+  to overwrite, so otherwise a migration that failed once could never be
+  retried.
+- **Only the newest two copies are kept.** Each is a whole pantry.
+
+Each migration still runs in its own transaction and commits before the next
+begins. A migration that needs foreign keys off (rebuilding a table others
+point at) depends on that, because `PRAGMA foreign_keys` does nothing inside
+an open transaction.
+

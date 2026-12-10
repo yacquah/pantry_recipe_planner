@@ -27,6 +27,10 @@ struct ItemEditSheet: View {
     /// Products already using the new name under another brand, while the
     /// "keep both?" question is up. Empty means no question.
     @State private var lookalikes: [String] = []
+    /// What it counts as (ADR 013). Starts as the food it counts as now;
+    /// a pick here re-links the product when the sheet saves.
+    @State private var countsAs = CountsAs()
+    private let currentIngredient: IngredientChoice?
 
     /// Starts from the item exactly as stored, so that "has anything
     /// changed" is a comparison with the database rather than with a guess.
@@ -42,6 +46,7 @@ struct ItemEditSheet: View {
         _expiresOn = State(initialValue:
             detail.expiresOn.flatMap { CaptureSheet.iso.date(from: $0) } ?? Date())
         _expiryKind = State(initialValue: detail.expiryKind ?? "best_before")
+        currentIngredient = store.ingredient(ofProduct: item.productId)
     }
 
     var body: some View {
@@ -65,6 +70,12 @@ struct ItemEditSheet: View {
                     Text("Name, brand, Keeps and unit belong to the product, so "
                          + "they change for every purchase of it. What was typed "
                          + "when it was added is kept either way.")
+                }
+
+                Section {
+                    CountsAsRow(store: store, suggestion: currentSuggestion, countsAs: $countsAs)
+                } footer: {
+                    Text(CountsAsRow.footer + " Renaming the item doesn't change this.")
                 }
 
                 Section {
@@ -103,7 +114,8 @@ struct ItemEditSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }
-                        .disabled(!(productChanged || dateChanged) || trimmedName.isEmpty)
+                        .disabled(!(productChanged || dateChanged || ingredientChanged)
+                                  || trimmedName.isEmpty)
                 }
             }
             .alert("Keep both?", isPresented: askingAboutLookalikes) {
@@ -197,6 +209,22 @@ struct ItemEditSheet: View {
         trimmedName != detail.item.name || trimmedBrand != detail.item.brand
     }
 
+    /// The row starts on the food it counts as now, shown as a match.
+    private var currentSuggestion: IngredientSuggestion {
+        currentIngredient.map { .match($0) } ?? .new(trimmedName)
+    }
+
+    /// A pick that names a different food from the one it counts as now —
+    /// picking the same food again, or typing its name, changes nothing.
+    private var ingredientChanged: Bool {
+        guard let picked = countsAs.picked else { return false }
+        guard let currentIngredient else { return true }
+        switch picked.ref {
+        case .existing(let id): return id != currentIngredient.id
+        case .named(let name): return NameKey.normalize(name) != currentIngredient.nameKey
+        }
+    }
+
     private var labelDate: String? {
         hasDate ? CaptureSheet.iso.string(from: expiresOn) : nil
     }
@@ -247,6 +275,9 @@ struct ItemEditSheet: View {
                 id: detail.item.productId, name: trimmedName, brand: trimmedBrand,
                 shelfLifeClass: shelfLifeClass, baseUnit: baseUnit)
             guard landed else { return refuse() }
+        }
+        if ingredientChanged, let picked = countsAs.picked {
+            guard store.linkProduct(detail.item.productId, to: picked.ref) else { return refuse() }
         }
         if dateChanged {
             let landed: Bool

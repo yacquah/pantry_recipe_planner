@@ -160,17 +160,17 @@ public struct Corrections {
         // exactly, so "indomie instant noodles" and "Indomie instant noodles"
         // are two products to it — and that is how a phone ended up holding
         // both, after a rename nobody meant as a second product. A person
-        // reads those as one name, so the check does too: capitals and stray
-        // spaces are ignored. (SQLite's lower() folds only A–Z; an accented
-        // letter still has to match exactly. Good enough for a check whose
-        // job is catching slips, with the index still behind it.)
+        // reads those as one name, so the check does too, using the same
+        // NameKey capture finds products by (ADR 013): capitals, accents and
+        // stray spaces are ignored, so the two can never disagree about
+        // whether a name is taken.
         let clash = try db.query("""
             SELECT canonical_name, brand FROM product
-             WHERE lower(trim(canonical_name)) = lower(?)
-               AND lower(trim(COALESCE(brand, ''))) = lower(COALESCE(?, ''))
+             WHERE name_key(canonical_name) = ?
+               AND name_key(COALESCE(brand, '')) = ?
                AND id <> ?
             """,
-            [.text(name), brand.map { SQLValue.text($0) } ?? .null, .int(id)]
+            [.text(NameKey.normalize(name)), .text(NameKey.normalize(brand ?? "")), .int(id)]
         ).first
         if let clash {
             throw Invalid.nameTaken(existing: Self.describe(clash))
@@ -202,18 +202,16 @@ public struct Corrections {
     /// "Clover Honey" by Good & Gather is far more often the same jar typed
     /// twice. So this is asked, not enforced — a screen uses it to say "there
     /// is already one of these; keep both?" before saving, and the person
-    /// decides. Capitals and spaces are ignored, as in `updateProduct`.
+    /// decides. Names are compared by NameKey, as in `updateProduct`.
     public func sameNameElsewhere(name: String, brand: String?, excluding id: Int64) throws -> [String] {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let brand = brand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return try db.query("""
+        try db.query("""
             SELECT canonical_name, brand FROM product
-             WHERE lower(trim(canonical_name)) = lower(?)
-               AND lower(trim(COALESCE(brand, ''))) <> lower(?)
+             WHERE name_key(canonical_name) = ?
+               AND name_key(COALESCE(brand, '')) <> ?
                AND id <> ?
              ORDER BY id
             """,
-            [.text(name), .text(brand), .int(id)]
+            [.text(NameKey.normalize(name)), .text(NameKey.normalize(brand ?? "")), .int(id)]
         ).map(Self.describe)
     }
 

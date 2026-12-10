@@ -58,6 +58,16 @@ public struct CaptureRequest: Sendable {
     /// the place and the frozen state are one fact (see `Corrections`).
     public var storedIn: String?         // fridge | freezer | cupboard
 
+    /// The food this is (ADR 013): what the "Counts as" row settled on.
+    ///
+    /// Used only when the capture creates a product — a product already on
+    /// file keeps the ingredient it has, and changing that is the edit
+    /// sheet's job, as with its unit (ADR 011). Nil means nobody chose, and
+    /// capture applies the suggestion's default: an exact match if there is
+    /// one, otherwise a new ingredient named after the cleaned-up product
+    /// name. Never a partial match — see `IngredientSuggestion.maybe`.
+    public var ingredient: IngredientRef?
+
     /// Every new parameter defaults to nil and sits after the old ones, so
     /// every call written before barcodes — or storage locations — existed
     /// compiles unchanged.
@@ -80,7 +90,8 @@ public struct CaptureRequest: Sendable {
         lookupPayload: String? = nil,
         unitsPerContainer: Int? = nil,
         sizePerUnit: Double? = nil,
-        storedIn: String? = nil
+        storedIn: String? = nil,
+        ingredient: IngredientRef? = nil
     ) {
         self.verbatim = verbatim
         self.name = name
@@ -101,6 +112,7 @@ public struct CaptureRequest: Sendable {
         self.unitsPerContainer = unitsPerContainer
         self.sizePerUnit = sizePerUnit
         self.storedIn = storedIn
+        self.ingredient = ingredient
     }
 }
 
@@ -127,13 +139,17 @@ public struct KnownProduct: Sendable {
     /// lot did not record its packaging — never a guess from somewhere else.
     public let lastSizePerUnit: Double?
     public let lastUnitsPerContainer: Int?
+    /// What it counts as (ADR 013). Shown on a repeat scan, never changed by
+    /// one — that is the item page's job.
+    public let ingredientName: String?
 
     /// Public for the same reason as ExpiryItem's: a memberwise initialiser is
     /// internal however public the properties are, and the app's tests need to
     /// build one without a database behind it.
     public init(
         id: Int64, name: String, brand: String?, baseUnit: String?,
-        shelfLifeClass: String?, lastSizePerUnit: Double?, lastUnitsPerContainer: Int?
+        shelfLifeClass: String?, lastSizePerUnit: Double?, lastUnitsPerContainer: Int?,
+        ingredientName: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -142,6 +158,7 @@ public struct KnownProduct: Sendable {
         self.shelfLifeClass = shelfLifeClass
         self.lastSizePerUnit = lastSizePerUnit
         self.lastUnitsPerContainer = lastUnitsPerContainer
+        self.ingredientName = ingredientName
     }
 }
 
@@ -301,12 +318,23 @@ public struct Capture {
                     [.text(key)]
                 ).first?.int("product_id")
             }
+            //    "Same name" means what NameKey says it means (ADR 013), so
+            //    "honey" typed today finds the "Honey" captured last month,
+            //    and the edit screen's clash check agrees with this lookup.
+            //    The product side is keyed by calling name_key() here, which
+            //    scans the table: products have no stored key, and a few
+            //    hundred rows do not justify one more column to keep in step
+            //    on every rename. Oldest first if spelling once made two.
             if foundId == nil {
                 foundId = try db.query("""
                     SELECT id FROM product
-                     WHERE canonical_name = ? AND COALESCE(brand,'') = COALESCE(?,'')
+                     WHERE name_key(canonical_name) = ?
+                       AND name_key(COALESCE(brand, '')) = ?
+                     ORDER BY id
+                     LIMIT 1
                     """,
-                    [.text(request.name), request.brand.map { SQLValue.text($0) } ?? .null]
+                    [.text(NameKey.normalize(request.name)),
+                     .text(NameKey.normalize(request.brand ?? ""))]
                 ).first?.int("id")
             }
 
@@ -348,10 +376,21 @@ public struct Capture {
                 // needs_review is set when the unit or the class is unknown:
                 // the row is usable, and it is also visibly incomplete.
                 let incomplete = request.baseUnit == nil || request.shelfLifeClass == nil
+
+                // Its food first, in this same transaction, so a capture
+                // that fails later leaves no ingredient behind either.
+                let ingredients = Ingredients(db: db)
+                let ref = try request.ingredient ?? ingredients.suggest(
+                    name: request.name, brands: [request.brand].compactMap { $0 }
+                ).defaultRef
+                let ingredientId = try ingredients.resolve(
+                    Self.usable(ref, fallback: request.name), defaultUnit: request.baseUnit)
+
                 productId = try db.run("""
                     INSERT INTO product
-                        (canonical_name, brand, base_unit, shelf_life_class, needs_review)
-                    VALUES (?, ?, ?, ?, ?)
+                        (canonical_name, brand, base_unit, shelf_life_class, needs_review,
+                         ingredient_id)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     """,
                     [
                         .text(request.name),
@@ -359,6 +398,7 @@ public struct Capture {
                         request.baseUnit.map { SQLValue.text($0) } ?? .null,
                         request.shelfLifeClass.map { SQLValue.text($0) } ?? .null,
                         .int(incomplete ? 1 : 0),
+                        .int(ingredientId),
                     ]
                 )
                 reused = false
@@ -481,14 +521,27 @@ extension Capture {
     /// bought is the best guess at the one in your hand. Both lot columns
     /// come from that one lot, so a size is never paired with a count from a
     /// different purchase.
+    /// A reference that can actually be resolved. A suggestion made from a
+    /// name that cleans to nothing ("1kg") has no food name to offer, so the
+    /// product's own name stands in — an ingredient called "1kg" is better
+    /// than a capture that fails.
+    static func usable(_ ref: IngredientRef, fallback: String) -> IngredientRef {
+        if case .named(let name) = ref,
+           NameKey.normalize(name).isEmpty {
+            return .named(fallback)
+        }
+        return ref
+    }
+
     public func knownProduct(barcodeKey: String) throws -> KnownProduct? {
         // LEFT JOIN, so a product with no lots at all still comes back, with
         // its packaging unknown rather than the product missing.
         let row = try db.query("""
             SELECT p.id, p.canonical_name, p.brand, p.base_unit, p.shelf_life_class,
-                   l.size_per_unit, l.units_per_container
+                   l.size_per_unit, l.units_per_container, i.name AS ingredient
               FROM product_barcode b
               JOIN product p ON p.id = b.product_id
+              LEFT JOIN ingredient i ON i.id = p.ingredient_id
               LEFT JOIN lot l ON l.id = (
                     SELECT id FROM lot
                      WHERE product_id = p.id
@@ -511,7 +564,8 @@ extension Capture {
             // size_per_unit has NUMERIC affinity, so SQLite hands a whole
             // number like 340 back as an integer. double() accepts both.
             lastSizePerUnit: row.double("size_per_unit"),
-            lastUnitsPerContainer: row.int("units_per_container").map { Int($0) }
+            lastUnitsPerContainer: row.int("units_per_container").map { Int($0) },
+            ingredientName: row.string("ingredient")
         )
     }
 }

@@ -115,6 +115,11 @@ pantry can be browsed by fridge, freezer or cupboard. The summary cards are
 kept to a headline and their items; the detail is one tap away, on each
 item's and each recipe's own page.
 
+Recipes ask for a food, not a brand: every item has a "Counts as" ingredient,
+so the Tesco rice counts when the Tilda bag runs out (ADR 013). The form
+fills that in only when the whole name is a food you already have — "Coconut
+Milk" is offered as milk, never assumed to be.
+
 The one thing that reaches the network is a scan: its barcode is looked up on
 Open Food Facts and the answer shown on a review form before anything is saved,
 because a lookup only ever proposes. With no signal the item saves anyway and

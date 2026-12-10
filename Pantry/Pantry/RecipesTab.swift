@@ -62,11 +62,7 @@ struct RecipesTab: View {
     // MARK: - The tab
 
     private var content: some View {
-        // Worked out once per pass and shared by every tile, rather than
-        // each tile searching the whole pantry for its own ingredients.
-        let units = store.recipeUnits
-
-        return ScrollView {
+        ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 banner
 
@@ -76,7 +72,7 @@ struct RecipesTab: View {
                         // stack builds the page only when a tile is tapped,
                         // not one hidden page per tile on every redraw.
                         NavigationLink(value: RecipeRoute(name: match.recipe)) {
-                            RecipeTile(match: match, ingredients: match.facts(units: units))
+                            RecipeTile(match: match, ingredients: match.facts)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("recipe-\(match.recipe)")
@@ -281,8 +277,8 @@ struct IngredientLine: View {
 
     /// The call the old card used, kept so nothing that draws a check needs
     /// to know about `IngredientFacts`.
-    init(check: IngredientCheck, haveUnit: String? = nil, font: Font = .caption) {
-        self.init(IngredientFacts(check, haveUnit: haveUnit), font: font)
+    init(check: IngredientCheck, font: Font = .caption) {
+        self.init(IngredientFacts(check), font: font)
     }
 
     var body: some View {

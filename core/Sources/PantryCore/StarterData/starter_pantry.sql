@@ -13,22 +13,41 @@
 -- imported. Inserting it again here would hit the table's primary key.
 
 -- ---------------------------------------------------------------------------
+-- Ingredients — the foods recipes ask for (ADR 013), named the way a recipe
+-- would name them rather than the way the package does. One per product
+-- here, because the notebook never bought two brands of anything.
+-- name_key is NameKey.normalize(name); MigrationTests checks they agree.
+-- ---------------------------------------------------------------------------
+INSERT INTO ingredient (id, name, name_key, default_unit) VALUES
+  ( 1, 'Jasmine rice',                'jasmine rice',                'g'),
+  ( 2, 'Cheerios, cookies and creme', 'cheerios, cookies and creme', 'g'),
+  ( 3, 'Instant noodles',             'instant noodles',             'count'),
+  ( 4, 'Honey',                       'honey',                       'g'),
+  ( 5, 'Tomato paste',                'tomato paste',                'g'),
+  ( 6, 'Lipton box',                  'lipton box',                  NULL),
+  ( 7, 'Basmati rice',                'basmati rice',                'g'),
+  ( 8, 'Whey protein powder',         'whey protein powder',         'g'),
+  ( 9, 'Oats ''n honey bars',         'oats ''n honey bars',         'count'),
+  (10, 'Hot cocoa mix',               'hot cocoa mix',               'g'),
+  (11, 'Chicken wings',               'chicken wings',               'count');
+
+-- ---------------------------------------------------------------------------
 -- Products
 -- ---------------------------------------------------------------------------
 INSERT INTO product
-  (id, canonical_name, brand, base_unit, shelf_life_class, countable_kind, needs_review) VALUES
-  ( 1, 'Jasmine rice',                    NULL,                'g',     'ambient_stable',      NULL,           0),
-  ( 2, 'Cheerios, cookies and creme',     'Cheerios',          'g',     'stable_until_opened', NULL,           0),
-  ( 3, 'Indomie instant noodles',         'Indomie',           'count', 'ambient_stable',      'manufactured', 0),
-  ( 4, 'Honey',                           'Clover',            'g',     'ambient_stable',      NULL,           0),
-  ( 5, 'Tomato paste',                    'Essential Everyday','g',     'stable_until_opened', NULL,           0),
+  (id, canonical_name, brand, base_unit, shelf_life_class, countable_kind, needs_review, ingredient_id) VALUES
+  ( 1, 'Jasmine rice',                    NULL,                'g',     'ambient_stable',      NULL,           0,  1),
+  ( 2, 'Cheerios, cookies and creme',     'Cheerios',          'g',     'stable_until_opened', NULL,           0,  2),
+  ( 3, 'Indomie instant noodles',         'Indomie',           'count', 'ambient_stable',      'manufactured', 0,  3),
+  ( 4, 'Honey',                           'Clover',            'g',     'ambient_stable',      NULL,           0,  4),
+  ( 5, 'Tomato paste',                    'Essential Everyday','g',     'stable_until_opened', NULL,           0,  5),
   -- Identity is provisional, everything else unknown. The row ADR 002 exists for.
-  ( 6, 'UNRESOLVED - Lipton box',         'Lipton',            NULL,    NULL,                  NULL,           1),
-  ( 7, 'Basmati rice',                    NULL,                'g',     'ambient_stable',      NULL,           1),
-  ( 8, 'Whey protein powder',             NULL,                'g',     'stable_until_opened', NULL,           0),
-  ( 9, 'Crunchy Oats ''n Honey bars',     NULL,                'count', 'ambient_stable',      'manufactured', 0),
-  (10, 'Hot cocoa mix, double chocolate', NULL,                'g',     'stable_until_opened', NULL,           0),
-  (11, 'Chicken wing pieces',             NULL,                'count', 'perishable',          'natural',      1);
+  ( 6, 'UNRESOLVED - Lipton box',         'Lipton',            NULL,    NULL,                  NULL,           1,  6),
+  ( 7, 'Basmati rice',                    NULL,                'g',     'ambient_stable',      NULL,           1,  7),
+  ( 8, 'Whey protein powder',             NULL,                'g',     'stable_until_opened', NULL,           0,  8),
+  ( 9, 'Crunchy Oats ''n Honey bars',     NULL,                'count', 'ambient_stable',      'manufactured', 0,  9),
+  (10, 'Hot cocoa mix, double chocolate', NULL,                'g',     'stable_until_opened', NULL,           0, 10),
+  (11, 'Chicken wing pieces',             NULL,                'count', 'perishable',          'natural',      1, 11);
 
 -- Rule 2: density belongs to the food. The live case from the README.
 INSERT INTO density (product_id, g_per_ml) VALUES (4, 1.42);
@@ -199,8 +218,9 @@ INSERT INTO raw_capture
    'not_applicable',NULL, 11, 11,'2026-08-02T18:25:09');
 
 -- ---------------------------------------------------------------------------
--- Recipes — hand-entered against products that already exist (ADR 006).
--- Ingredients are foreign keys, never free text.
+-- Recipes — hand-entered against ingredients that already exist (ADR 006,
+-- ADR 013). Each line is a foreign key to an ingredient, never free text, and
+-- any product of that ingredient counts towards it, whatever its brand.
 -- ---------------------------------------------------------------------------
 INSERT INTO recipe (id, name, servings) VALUES
   (1, 'Jollof-ish rice', 2),
@@ -208,7 +228,7 @@ INSERT INTO recipe (id, name, servings) VALUES
   (3, 'Noodle bowl',     1),
   (4, 'Basmati side',    2);
 
-INSERT INTO recipe_ingredient (recipe_id, product_id, qty, unit) VALUES
+INSERT INTO recipe_ingredient (recipe_id, ingredient_id, qty, unit) VALUES
   (1,  1, 400, 'g'),      -- jasmine rice
   (1,  5, 340, 'g'),      -- tomato paste
   (2, 11,   6, 'count'),  -- wings, asked for in the unit they are stored in

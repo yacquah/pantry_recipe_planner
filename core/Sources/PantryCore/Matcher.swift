@@ -27,13 +27,38 @@ public enum IngredientStatus: String, Sendable {
 }
 
 public struct IngredientCheck: Sendable {
+    /// The ingredient's name (ADR 013), not any one product's.
     public let ingredient: String
+    public let ingredientId: Int64
     public let needQty: Double
     public let needUnit: String
+    /// How much there is, in `haveUnit`. Summed across every product of the
+    /// ingredient when they share a unit; otherwise converted into the
+    /// recipe's unit. Nil when nothing about it is recorded.
     public let haveQty: Double?
+    /// The unit `haveQty` is in — no longer guessed by the app from names.
+    public let haveUnit: String?
     public let status: IngredientStatus
     /// Present only when something could not be determined.
     public let reason: String?
+}
+
+/// One product's stock of an ingredient, as the matcher weighs it.
+public struct IngredientSource: Sendable, Equatable {
+    public let baseUnit: String?
+    public let have: Double?
+    public let unknownEvents: Int
+    public let gramsEach: Double?
+    public let bridge: BridgeSource?
+
+    public init(baseUnit: String?, have: Double?, unknownEvents: Int,
+                gramsEach: Double? = nil, bridge: BridgeSource? = nil) {
+        self.baseUnit = baseUnit
+        self.have = have
+        self.unknownEvents = unknownEvents
+        self.gramsEach = gramsEach
+        self.bridge = bridge
+    }
 }
 
 public enum Verdict: String, Sendable {
@@ -72,12 +97,14 @@ public struct Matcher {
 
     // MARK: - The policy, as a pure function
 
-    /// Decides one ingredient. No I/O, so every branch is directly testable.
+    /// Decides one ingredient held by one product. No I/O, so every branch
+    /// is directly testable.
     ///
     /// Public because it is the readable statement of ADR 004's policy: any
     /// caller that needs to explain *why* a recipe got its verdict — the
     /// checks, and eventually the app's UI — should ask this rather than
-    /// reimplement it.
+    /// reimplement it. Since ADR 013 it is the one-brand case of
+    /// `judgeAcross`, so the two cannot drift apart.
     public static func judge(
         need: Double,
         needUnit: String,
@@ -87,44 +114,106 @@ public struct Matcher {
         gramsEach: Double?,
         bridge: BridgeSource?
     ) -> (IngredientStatus, String?) {
+        judgeAcross(need: need, needUnit: needUnit, sources: [
+            IngredientSource(baseUnit: baseUnit, have: have, unknownEvents: unknownEvents,
+                             gramsEach: gramsEach, bridge: bridge),
+        ])
+    }
 
+    /// Decides one ingredient across every product of it — every brand on
+    /// the shelf (ADR 013), still under ADR 004's rules:
+    ///
+    /// - Stock known **exactly** that covers the need is a yes, even if
+    ///   another brand's amount is unknown: the rice you can vouch for is
+    ///   enough, whatever is in the other bag.
+    /// - Exact plus **approximate** stock (through a reference piece weight)
+    ///   that covers it is a probably.
+    /// - Otherwise anything unknown, or unconvertible, makes it can't tell.
+    ///   ml against grams with no density lands here: a density is not a
+    ///   piece weight, and guessing one would be a confident wrong answer.
+    /// - Otherwise it is not enough — but a firm "short" still needs every
+    ///   source to be exact; any approximation makes it a "probably short".
+    /// - No sources at all is can't tell, "not in your pantry". Nothing
+    ///   recorded is not the same as none in the kitchen.
+    ///
+    /// A source is a product, not a lot, on purpose. An unknown "ate some"
+    /// in a lot makes the product's known total an *upper* bound, not a
+    /// floor, so one unknown poisons that product's number (modelling rule
+    /// 4) — but never another product's.
+    public static func judgeAcross(
+        need: Double,
+        needUnit: String,
+        sources: [IngredientSource]
+    ) -> (IngredientStatus, String?) {
+        guard !sources.isEmpty else { return (.cannotTell, Self.notInPantry) }
+
+        var exact = 0.0
+        var approximate = 0.0
+        var anyApproximate = false
+        var firstUnknown: String?
+
+        for source in sources {
+            switch contribution(of: source, toward: needUnit) {
+            case .exact(let amount):
+                exact += amount
+            case .approximate(let amount):
+                approximate += amount
+                anyApproximate = true
+            case .unknown(let reason):
+                firstUnknown = firstUnknown ?? reason
+            }
+        }
+
+        if exact >= need { return (.have, nil) }
+        if anyApproximate, exact + approximate >= need { return (.probably, nil) }
+        if let firstUnknown { return (.cannotTell, firstUnknown) }
+        if anyApproximate { return (.probablyShort, nil) }
+        return (.short, nil)
+    }
+
+    /// The reason given when no product of an ingredient has ever been
+    /// recorded. The app words it; a test pins the two together.
+    public static let notInPantry = "not in your pantry"
+
+    enum Contribution: Equatable {
+        case exact(Double)
+        case approximate(Double)
+        case unknown(String)
+    }
+
+    /// What one product's stock is worth, in the recipe's unit.
+    static func contribution(of source: IngredientSource, toward needUnit: String) -> Contribution {
         // The quantity itself is unknown — no comparison is possible, and
         // treating NULL as zero here would produce a confident "no" from an
         // absence of data.
-        guard let have, unknownEvents == 0 else {
-            return (.cannotTell, "quantity unknown")
+        guard let have = source.have, source.unknownEvents == 0 else {
+            return .unknown("quantity unknown")
         }
-        guard let baseUnit else {
-            return (.cannotTell, "no base unit recorded")
+        guard let baseUnit = source.baseUnit else {
+            return .unknown("no base unit recorded")
         }
 
         // Same unit on both sides: exact, no bridge involved.
-        if needUnit == baseUnit {
-            return have >= need ? (.have, nil) : (.short, nil)
-        }
+        if needUnit == baseUnit { return .exact(have) }
 
-        guard let gramsEach, let bridge else {
-            return (.cannotTell, "needs \(needUnit), stored as \(baseUnit), no piece weight")
+        guard let gramsEach = source.gramsEach, let bridge = source.bridge else {
+            return .unknown("needs \(needUnit), stored as \(baseUnit), no piece weight")
         }
 
         // Counting up into grams. Exact when the total was measured or printed.
         if needUnit == "g", baseUnit == "count" {
             let total = have * gramsEach
-            if bridge.isExactWhenAggregating {
-                return total >= need ? (.have, nil) : (.short, nil)
-            }
-            return total >= need ? (.probably, nil) : (.probablyShort, nil)
+            return bridge.isExactWhenAggregating ? .exact(total) : .approximate(total)
         }
 
         // Dividing grams down into pieces. Always approximate, even from a
         // measured average: knowing ten wings weigh 992 g says nothing certain
         // about any individual wing.
         if needUnit == "count", baseUnit == "g" {
-            let pieces = have / gramsEach
-            return pieces >= need ? (.probably, nil) : (.probablyShort, nil)
+            return .approximate(have / gramsEach)
         }
 
-        return (.cannotTell, "cannot convert \(baseUnit) to \(needUnit)")
+        return .unknown("cannot convert \(baseUnit) to \(needUnit)")
     }
 
     /// Combines ingredient statuses into one answer for the recipe.
@@ -145,13 +234,17 @@ public struct Matcher {
     // MARK: - Fetching the facts
 
     public func cookTonight() throws -> [RecipeMatch] {
+        // One row per (recipe line, product of its ingredient): every brand
+        // of the food the line asks for (ADR 013). A line whose ingredient
+        // has no product at all still comes back, once, with NULLs — that
+        // is "not in your pantry", and it has to be said, not dropped.
+        //
+        // Balance and bridge both come from views, not from sums and CASE
+        // expressions written here. ADR 005 says an ADJUSTMENT is a
+        // checkpoint that supersedes earlier events, and a caller doing its
+        // own SUM cannot know that. Any consumer that reimplements a shared
+        // rule eventually disagrees with the others.
         let rows = try db.query("""
-            -- Balance and bridge both come from views now, not from sums and
-            -- CASE expressions written here. Before, this summed the ledger
-            -- directly and would have ignored a recount entirely: ADR 005 says
-            -- an ADJUSTMENT is a checkpoint that supersedes earlier events, and
-            -- a caller doing its own SUM cannot know that. Any consumer that
-            -- reimplements a shared rule eventually disagrees with the others.
             WITH on_hand AS (
               SELECT product_id,
                      SUM(balance)        AS qty,
@@ -159,50 +252,78 @@ public struct Matcher {
                 FROM v_lot_balance
                GROUP BY product_id
             )
-            SELECT r.name AS recipe, p.canonical_name AS ingredient,
-                   ri.qty AS need_qty, ri.unit AS need_unit, p.base_unit,
+            SELECT r.name AS recipe, i.id AS ingredient_id, i.name AS ingredient,
+                   ri.qty AS need_qty, ri.unit AS need_unit,
+                   p.id AS product_id, p.base_unit,
+                   oh.product_id AS stocked,
                    oh.qty AS have_qty,
                    COALESCE(oh.unknown_events, 0) AS unknown_events,
                    w.grams_each,
                    w.source AS bridge_source
               FROM recipe_ingredient ri
-              JOIN recipe  r ON r.id = ri.recipe_id
-              JOIN product p ON p.id = ri.product_id
-              LEFT JOIN on_hand oh ON oh.product_id = ri.product_id
-              LEFT JOIN v_piece_weight w ON w.product_id = ri.product_id
-             ORDER BY r.name, p.canonical_name
+              JOIN recipe     r ON r.id = ri.recipe_id
+              JOIN ingredient i ON i.id = ri.ingredient_id
+              LEFT JOIN product p       ON p.ingredient_id = ri.ingredient_id
+              LEFT JOIN on_hand oh      ON oh.product_id = p.id
+              LEFT JOIN v_piece_weight w ON w.product_id = p.id
+             ORDER BY r.name, i.name, i.id, p.id
             """)
 
-        var byRecipe: [String: [IngredientCheck]] = [:]
+        struct Line {
+            let ingredientId: Int64
+            let ingredient: String
+            let needQty: Double
+            let needUnit: String
+            var sources: [IngredientSource] = []
+        }
+
+        var linesByRecipe: [String: [Line]] = [:]
         var order: [String] = []
 
         for row in rows {
             guard let recipe = row.string("recipe"),
+                  let ingredientId = row.int("ingredient_id"),
                   let ingredient = row.string("ingredient"),
                   let needQty = row.double("need_qty"),
                   let needUnit = row.string("need_unit") else { continue }
 
-            let (status, reason) = Matcher.judge(
-                need: needQty,
-                needUnit: needUnit,
-                baseUnit: row.string("base_unit"),
-                have: row.double("have_qty"),
-                unknownEvents: Int(row.int("unknown_events") ?? 0),
-                gramsEach: row.double("grams_each"),
-                bridge: row.string("bridge_source").flatMap(BridgeSource.init(rawValue:))
-            )
+            if linesByRecipe[recipe] == nil { order.append(recipe) }
+            var lines = linesByRecipe[recipe, default: []]
+            if lines.last?.ingredientId != ingredientId {
+                lines.append(Line(ingredientId: ingredientId, ingredient: ingredient,
+                                  needQty: needQty, needUnit: needUnit))
+            }
+            // A product with no lots has never been in the kitchen, so it is
+            // not a source; only products with stock on record are.
+            if row.int("stocked") != nil {
+                lines[lines.count - 1].sources.append(IngredientSource(
+                    baseUnit: row.string("base_unit"),
+                    have: row.double("have_qty"),
+                    unknownEvents: Int(row.int("unknown_events") ?? 0),
+                    gramsEach: row.double("grams_each"),
+                    bridge: row.string("bridge_source").flatMap(BridgeSource.init(rawValue:))
+                ))
+            }
+            linesByRecipe[recipe] = lines
+        }
 
-            if byRecipe[recipe] == nil { order.append(recipe) }
-            byRecipe[recipe, default: []].append(
-                IngredientCheck(
-                    ingredient: ingredient,
-                    needQty: needQty,
-                    needUnit: needUnit,
-                    haveQty: row.double("have_qty"),
+        var byRecipe: [String: [IngredientCheck]] = [:]
+        for (recipe, lines) in linesByRecipe {
+            byRecipe[recipe] = lines.map { line in
+                let (status, reason) = Matcher.judgeAcross(
+                    need: line.needQty, needUnit: line.needUnit, sources: line.sources)
+                let (haveQty, haveUnit) = Self.onHand(line.sources, needUnit: line.needUnit)
+                return IngredientCheck(
+                    ingredient: line.ingredient,
+                    ingredientId: line.ingredientId,
+                    needQty: line.needQty,
+                    needUnit: line.needUnit,
+                    haveQty: haveQty,
+                    haveUnit: haveUnit,
                     status: status,
                     reason: reason
                 )
-            )
+            }
         }
 
         return order.map { recipe in
@@ -243,5 +364,34 @@ public struct Matcher {
                 ? lhs.recipe < rhs.recipe
                 : rank(lhs.verdict) < rank(rhs.verdict)
         }
+    }
+
+    /// The amount to show beside "need": every product's balance added up
+    /// when they all share a unit — the usual case, one brand or several
+    /// bags of the same food — and nil when nothing is recorded.
+    ///
+    /// When brands are stored in different units (one rice by the gram, one
+    /// by the bag), their numbers cannot be added as they stand, so what can
+    /// be converted is shown in the recipe's unit instead. The verdict never
+    /// reads this; it is only the line's working.
+    static func onHand(_ sources: [IngredientSource], needUnit: String) -> (Double?, String?) {
+        guard !sources.isEmpty else { return (nil, nil) }
+        let units = Set(sources.map(\.baseUnit))
+        if units.count == 1, let unit = units.first {
+            let amounts = sources.compactMap(\.have)
+            return (amounts.isEmpty ? nil : amounts.reduce(0, +), unit)
+        }
+        var total = 0.0
+        var any = false
+        for source in sources {
+            switch contribution(of: source, toward: needUnit) {
+            case .exact(let amount), .approximate(let amount):
+                total += amount
+                any = true
+            case .unknown:
+                continue
+            }
+        }
+        return (any ? total : nil, needUnit)
     }
 }

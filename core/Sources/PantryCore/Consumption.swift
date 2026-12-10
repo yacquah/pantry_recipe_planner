@@ -205,68 +205,143 @@ public struct Consumption {
             throw Failure.noSuchRecipe(name)
         }
 
-        let ingredients = try db.query("""
-            SELECT ri.product_id, ri.qty, ri.unit,
-                   p.canonical_name, p.base_unit,
-                   w.grams_each
+        // A line asks for an ingredient (ADR 013), and any product of it can
+        // supply it — whichever bag expires first, whatever its brand.
+        let lines = try db.query("""
+            SELECT ri.ingredient_id, i.name AS ingredient, ri.qty, ri.unit
               FROM recipe_ingredient ri
-              JOIN product p ON p.id = ri.product_id
-              LEFT JOIN v_piece_weight w ON w.product_id = ri.product_id
+              JOIN ingredient i ON i.id = ri.ingredient_id
              WHERE ri.recipe_id = ?
-             ORDER BY p.canonical_name
+             ORDER BY i.name, i.id
             """, [.int(recipeId)])
 
         var draws: [Draw] = []
         var problems: [String] = []
 
-        for ingredient in ingredients {
-            let productId = ingredient.int("product_id") ?? 0
-            let productName = ingredient.string("canonical_name") ?? "?"
-            let recipeQty = ingredient.double("qty") ?? 0
-            let recipeUnit = ingredient.string("unit") ?? "?"
+        for line in lines {
+            let ingredientId = line.int("ingredient_id") ?? 0
+            let ingredient = line.string("ingredient") ?? "?"
+            let recipeQty = line.double("qty") ?? 0
+            let recipeUnit = line.string("unit") ?? "?"
 
-            guard let baseUnit = ingredient.string("base_unit") else {
-                problems.append("\(productName): no base unit recorded")
-                continue
-            }
+            let lots = try supply(ofIngredient: ingredientId)
 
-            guard let need = Consumption.requirement(
-                recipeQuantity: recipeQty,
-                recipeUnit: recipeUnit,
-                baseUnit: baseUnit,
-                gramsEach: ingredient.double("grams_each")
-            ) else {
-                problems.append(
-                    "\(productName): needs \(recipeUnit), stored as \(baseUnit), no piece weight")
-                continue
-            }
-
-            // Draw down the lots in FEFO order until the requirement is met.
-            var remaining = need.amount
-            for lot in try lots(forProduct: productId) {
-                if remaining <= 1e-9 { break }
-                guard let available = lot.balance, lot.unknownEvents == 0 else {
-                    problems.append("\(productName): lot \(lot.lotId) has an unknown quantity")
-                    remaining = .nan          // poison it; cannot plan honestly
-                    break
+            // A product is drawn from only if every one of its lots has a
+            // known amount and its unit can serve the recipe's — the same
+            // per-product rule the matcher judges by, so a recipe it calls
+            // cookable can always be planned. An unknown "ate some" makes a
+            // lot's number an upper bound, not a floor, and drawing on it
+            // would put a confident number into the ledger on no evidence.
+            var unusable: [Int64: String] = [:]
+            var unusableOrder: [Int64] = []
+            for lot in lots where unusable[lot.productId] == nil {
+                let problem: String?
+                if lot.balance == nil || lot.unknownEvents > 0 {
+                    problem = "\(lot.productName): lot \(lot.lotId) has an unknown quantity"
+                } else if lot.baseUnit == nil {
+                    problem = "\(lot.productName): no base unit recorded"
+                } else if let base = lot.baseUnit, Self.requirement(
+                    recipeQuantity: 1, recipeUnit: recipeUnit,
+                    baseUnit: base, gramsEach: lot.gramsEach) == nil {
+                    problem = "\(lot.productName): needs \(recipeUnit), stored as \(base), no piece weight"
+                } else {
+                    problem = nil
                 }
-                if available <= 0 { continue }
-
-                let take = min(available, remaining)
-                draws.append(Draw(
-                    lotId: lot.lotId, productId: productId, productName: productName,
-                    amount: take, unit: baseUnit, precision: need.precision))
-                remaining -= take
+                if let problem {
+                    unusable[lot.productId] = problem
+                    unusableOrder.append(lot.productId)
+                }
             }
 
-            if remaining.isNaN { continue }
+            // Draw down the usable lots in FEFO order until the requirement
+            // is met. What is still needed is tracked in the recipe's unit,
+            // because each product converts to it differently.
+            var remaining = recipeQty
+            for lot in lots where unusable[lot.productId] == nil {
+                if remaining <= 1e-9 { break }
+                guard let available = lot.balance, let baseUnit = lot.baseUnit,
+                      available > 0,
+                      let need = Self.requirement(recipeQuantity: remaining, recipeUnit: recipeUnit,
+                                                  baseUnit: baseUnit, gramsEach: lot.gramsEach)
+                else { continue }
+
+                let take = min(available, need.amount)
+                draws.append(Draw(
+                    lotId: lot.lotId, productId: lot.productId, productName: lot.productName,
+                    amount: take, unit: baseUnit, precision: need.precision))
+
+                // This lot covered everything still needed — in its own
+                // unit, rounding included — so the line is done. Converting
+                // back would leave a sliver (2 wings are 198 g of 200 g) and
+                // take a third wing for it.
+                if take >= need.amount - 1e-9 {
+                    remaining = 0
+                } else {
+                    remaining -= Self.inRecipeUnit(take, baseUnit: baseUnit,
+                                                   recipeUnit: recipeUnit, gramsEach: lot.gramsEach)
+                }
+            }
+
             if remaining > 1e-9 {
-                problems.append(String(
-                    format: "%@: short by %g %@", productName, remaining, baseUnit))
+                if !unusableOrder.isEmpty {
+                    problems.append(contentsOf: unusableOrder.compactMap { unusable[$0] })
+                } else if lots.isEmpty {
+                    problems.append("\(ingredient): \(Matcher.notInPantry)")
+                } else {
+                    problems.append(String(
+                        format: "%@: short by %g %@", ingredient, remaining, recipeUnit))
+                }
             }
         }
 
         return CookPlan(recipeId: recipeId, recipeName: name, draws: draws, problems: problems)
+    }
+
+    /// One lot of an ingredient, with what converting it needs.
+    struct SupplyLot {
+        let lotId: Int64
+        let productId: Int64
+        let productName: String
+        let baseUnit: String?
+        let balance: Double?
+        let unknownEvents: Int
+        let gramsEach: Double?
+    }
+
+    /// Every lot of every product of an ingredient, in FEFO order across all
+    /// of them — the first to expire is the first used, whatever the brand.
+    func supply(ofIngredient ingredientId: Int64) throws -> [SupplyLot] {
+        try db.query("""
+            SELECT b.lot_id, b.product_id, p.canonical_name, p.base_unit,
+                   b.balance, b.unknown_events, w.grams_each
+              FROM v_lot_balance b
+              JOIN product p             ON p.id = b.product_id
+              LEFT JOIN v_lot_expiry x   ON x.lot_id = b.lot_id
+              LEFT JOIN v_piece_weight w ON w.product_id = p.id
+             WHERE p.ingredient_id = ?
+             ORDER BY (x.effective_date IS NULL), x.effective_date, b.lot_id
+            """, [.int(ingredientId)]
+        ).map {
+            SupplyLot(
+                lotId: $0.int("lot_id") ?? 0,
+                productId: $0.int("product_id") ?? 0,
+                productName: $0.string("canonical_name") ?? "?",
+                baseUnit: $0.string("base_unit"),
+                balance: $0.double("balance"),
+                unknownEvents: Int($0.int("unknown_events") ?? 0),
+                gramsEach: $0.double("grams_each")
+            )
+        }
+    }
+
+    /// An amount taken from a lot, said in the recipe's unit.
+    static func inRecipeUnit(_ amount: Double, baseUnit: String, recipeUnit: String,
+                             gramsEach: Double?) -> Double {
+        if baseUnit == recipeUnit { return amount }
+        guard let gramsEach, gramsEach > 0 else { return 0 }
+        if baseUnit == "count", recipeUnit == "g" { return amount * gramsEach }
+        if baseUnit == "g", recipeUnit == "count" { return amount / gramsEach }
+        return 0
     }
 
     /// Writes a plan to the ledger. All of it, or none of it.

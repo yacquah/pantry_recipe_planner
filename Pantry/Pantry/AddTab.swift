@@ -293,6 +293,8 @@ struct CaptureSheet: View {
     @State private var expiresOn = Date()
     @State private var expiryKind = "best_before"
     @State private var saveError: String?
+    /// What it counts as (ADR 013): the suggestion, until something is picked.
+    @State private var countsAs = CountsAs()
 
     /// Entering by hand.
     init(store: PantryStore) {
@@ -350,6 +352,13 @@ struct CaptureSheet: View {
                 } footer: {
                     Text("Only the name is required. Anything you don't know "
                          + "can be filled in later — capture is never blocked.")
+                }
+                .listRowInsets(CaptureFormStyle.rowInsets)
+
+                Section {
+                    CountsAsRow(store: store, suggestion: suggestion, countsAs: $countsAs)
+                } footer: {
+                    Text(CountsAsRow.footer)
                 }
                 .listRowInsets(CaptureFormStyle.rowInsets)
 
@@ -439,6 +448,13 @@ struct CaptureSheet: View {
         Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })
     }
 
+    /// Where "Counts as" starts, following the name and brand as typed.
+    private var suggestion: IngredientSuggestion {
+        let typedBrand = brand.trimmingCharacters(in: .whitespaces)
+        return store.suggestIngredient(name: name.trimmingCharacters(in: .whitespaces),
+                                       brands: typedBrand.isEmpty ? [] : [typedBrand])
+    }
+
     private var request: CaptureRequest {
         let trimmedName = name.trimmingCharacters(in: .whitespaces)
         let amount = Double(quantity.trimmingCharacters(in: .whitespaces))
@@ -462,7 +478,9 @@ struct CaptureSheet: View {
             expiryPrecision: hasDate ? "day" : nil,
             deviceId: "ios",
             // The place the chips showed, chosen or suggested (ADR 012).
-            storedIn: storedIn.location(for: shelfLifeClass).rawValue
+            storedIn: storedIn.location(for: shelfLifeClass).rawValue,
+            // And the food the row showed (ADR 013).
+            ingredient: countsAs.ref(suggestion)
         )
     }
 
@@ -718,6 +736,13 @@ private struct BarcodeReview: View {
         }
         .listRowInsets(CaptureFormStyle.rowInsets)
 
+        Section {
+            CountsAsRow(store: store, suggestion: suggestion, countsAs: $form.countsAs)
+        } footer: {
+            Text(CountsAsRow.footer)
+        }
+        .listRowInsets(CaptureFormStyle.rowInsets)
+
         amountSections
 
         Section {
@@ -743,6 +768,13 @@ private struct BarcodeReview: View {
 
         LabelDateSection(hasDate: $form.hasDate, expiresOn: $form.expiresOn,
                          expiryKind: $form.expiryKind)
+    }
+
+    /// Where "Counts as" starts, worked out afresh from the name and brand
+    /// as they are typed — so fixing a misspelt name can turn a new food
+    /// into a match.
+    private var suggestion: IngredientSuggestion {
+        store.suggestIngredient(name: form.trimmedName, brands: form.suggestionBrands)
     }
 
     /// The suggestion's reason — and, while Keeps is unknown, the reassurance
@@ -854,11 +886,16 @@ private struct BarcodeReview: View {
                                          ? AnyShapeStyle(StatusTone.question.color)
                                          : AnyShapeStyle(.secondary))
                 }
+                if let food = form.knownIngredient {
+                    LabeledContent("Counts as") {
+                        Text(food).foregroundStyle(.secondary)
+                    }
+                }
                 // Not a picker. Capture reuses a known product as it is, so a
                 // class chosen here would be quietly ignored — and a control
                 // that does nothing is worse than one that is not there.
-                Text("Keeps belongs to the product, not this purchase. It was "
-                     + "set the first time this was added.")
+                Text("Keeps and what it counts as belong to the product, not "
+                     + "this purchase. Change them from the item's page.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1020,6 +1057,9 @@ private struct BarcodeReview: View {
     /// Hands back only once the item is really in the ledger. On failure the
     /// form stays exactly as it is, so nothing typed is lost to a retry.
     private func save(scanNext: Bool) {
+        // Exactly what the row showed, not left to capture to work out
+        // again — the row tried every brand the lookup listed.
+        form.ingredient = form.countsAs.ref(suggestion)
         guard store.capture(form.request) else {
             saveError = store.errorMessage ?? "The pantry's database isn't open."
             return

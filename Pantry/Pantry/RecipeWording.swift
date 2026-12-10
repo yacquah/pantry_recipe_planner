@@ -11,13 +11,13 @@ import PantryCore
 
 /// One ingredient, as the recipe screens word it.
 ///
-/// Why not use PantryCore's `IngredientCheck` directly? Two reasons. It has
-/// no public initialiser, so a test could only get one out of a real
-/// database — and the starter pantry never produces a "probably" or a
-/// "short", so those sentences would go untested. And it carries the amount
-/// on hand without its unit: the matcher compares in whatever unit the food
-/// is stored in, so "need 200 g · have 10" is really "have 10 count". The
-/// unit is filled in from the pantry's own rows (`baseUnits`).
+/// Why not use PantryCore's `IngredientCheck` directly? It has no public
+/// initialiser, so a test could only get one out of a real database — and
+/// the starter pantry never produces a "probably" or a "short", so those
+/// sentences would go untested. The unit of the amount on hand now comes
+/// with the check (`haveUnit`): the matcher compares in whatever unit the
+/// food is stored in, so "need 200 g · have 10" is really "have 10 count",
+/// and since ADR 013 it is the only one that knows which products it added.
 struct IngredientFacts: Equatable {
     let name: String
     let needQty: Double
@@ -37,10 +37,16 @@ extension IngredientFacts {
 
     /// In an extension so the memberwise initialiser above survives — Swift
     /// only writes one for a struct that declares no init of its own.
-    init(_ check: IngredientCheck, haveUnit: String?) {
+    init(_ check: IngredientCheck) {
         self.init(name: check.ingredient, needQty: check.needQty, needUnit: check.needUnit,
-                  haveQty: check.haveQty, haveUnit: haveUnit,
+                  haveQty: check.haveQty, haveUnit: check.haveUnit,
                   status: check.status, reason: check.reason)
+    }
+
+    /// No product of this food has ever been recorded (ADR 013). Can't tell,
+    /// not "none": the app has no record, and the kitchen may still have some.
+    var isNotInPantry: Bool {
+        status == .cannotTell && reason == Matcher.notInPantry
     }
 
     /// Whether the amount on hand is itself unknown, as opposed to known but
@@ -70,7 +76,9 @@ enum RecipeWording {
     /// "need 400 g · have 5,275 g", or "· have unknown". Never "have 0" for
     /// an amount nobody knows: the distinction is the project (rule 3).
     static func comparison(_ ingredient: IngredientFacts) -> String {
-        "need \(amount(ingredient.needQty, ingredient.needUnit)) · have \(have(ingredient))"
+        let need = "need \(amount(ingredient.needQty, ingredient.needUnit))"
+        if ingredient.isNotInPantry { return "\(need) · \(Matcher.notInPantry)" }
+        return "\(need) · have \(have(ingredient))"
     }
 
     private static func have(_ ingredient: IngredientFacts) -> String {
@@ -110,6 +118,9 @@ enum RecipeWording {
             // Asked as a question, because it is one: the app does not know,
             // and the person standing at the cupboard can find out.
             if let unknown = ingredients.first(where: { $0.status == .cannotTell }) {
+                if unknown.isNotInPantry {
+                    return "Any \(unknown.name)? It isn't in your pantry yet"
+                }
                 return "Enough \(unknown.name)? Need \(amount(unknown.needQty, unknown.needUnit))"
                     + " · have \(have(unknown))"
             }
@@ -147,46 +158,19 @@ enum RecipeWording {
         guard let unknown = ingredients.first(where: { $0.status == .cannotTell }) else {
             return "A cook can't be recorded against a guess."
         }
+        if unknown.isNotInPantry {
+            return "Add some \(unknown.name) to your pantry first — there's no record of any."
+        }
         return "A cook can't be recorded against a guess — "
             + "\(unknown.name): \(unknown.reason ?? "amount unknown")."
-    }
-
-    // MARK: - Units on hand
-
-    /// Each product's stored unit, by name, from the pantry's rows — the
-    /// unit `IngredientCheck.haveQty` is in.
-    ///
-    /// A name whose rows disagree is left out rather than guessed: two
-    /// products may share a name under different brands, and printing the
-    /// wrong unit is worse than printing none.
-    static func baseUnits(_ rows: [(name: String, unit: String?)]) -> [String: String] {
-        var units: [String: String] = [:]
-        var conflicted: Set<String> = []
-        for row in rows {
-            guard let unit = row.unit else { continue }
-            if let seen = units[row.name], seen != unit { conflicted.insert(row.name) }
-            units[row.name] = unit
-        }
-        for name in conflicted { units[name] = nil }
-        return units
-    }
-}
-
-extension PantryStore {
-
-    /// The unit each product is stored in, by name — the unit the matcher's
-    /// "have" amounts are in. See `RecipeWording.baseUnits`.
-    var recipeUnits: [String: String] {
-        RecipeWording.baseUnits(stock.map { (name: $0.name, unit: $0.baseUnit) })
     }
 }
 
 extension RecipeMatch {
 
-    /// This recipe's ingredients as the screens word them, with the unit
-    /// each "have" amount is in filled in from the pantry.
-    func facts(units: [String: String]) -> [IngredientFacts] {
-        ingredients.map { IngredientFacts($0, haveUnit: units[$0.ingredient]) }
+    /// This recipe's ingredients as the screens word them.
+    var facts: [IngredientFacts] {
+        ingredients.map(IngredientFacts.init)
     }
 }
 

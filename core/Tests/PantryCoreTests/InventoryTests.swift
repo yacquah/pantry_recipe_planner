@@ -13,12 +13,8 @@ struct InventoryTests {
         init(_ db: Database, baseUnit: String? = "g", shelfLifeClass: String? = "ambient_stable") throws {
             self.db = db
             try db.migrate()
-            productId = try db.run("""
-                INSERT INTO product (canonical_name, base_unit, shelf_life_class)
-                VALUES ('Test rice', ?, ?)
-                """,
-                [baseUnit.map { SQLValue.text($0) } ?? .null,
-                 shelfLifeClass.map { SQLValue.text($0) } ?? .null])
+            productId = try db.insertTestProduct("Test rice", baseUnit: baseUnit,
+                                                 shelfLifeClass: shelfLifeClass)
         }
 
         /// `shelf_life_state` is a generated column, so 'sealed' is produced by

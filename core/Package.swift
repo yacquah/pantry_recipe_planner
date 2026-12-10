@@ -54,7 +54,11 @@ let package = Package(
         // can no longer mistake "did not run" for "passed".
         .testTarget(
             name: "PantryCoreTests",
-            dependencies: ["PantryCore"]
+            dependencies: ["PantryCore"],
+            // Databases as older builds left them — the starter pantry in the
+            // shape it had before ingredients (ADR 013) — so a migration can
+            // be checked against real data rather than an empty file.
+            resources: [.copy("Fixtures")]
         ),
     ]
 )

@@ -51,6 +51,11 @@ public struct Row: Sendable {
 public final class Database {
     private var handle: OpaquePointer?
 
+    /// Where the file lives, as given to `init`. Kept so a migration can put
+    /// its backup next to the database rather than wherever the process
+    /// happens to be running — on iOS, never the app's own folder.
+    public let path: String
+
     public enum Failure: Error, CustomStringConvertible {
         case cannotOpen(String)
         case sql(message: String, statement: String)
@@ -66,6 +71,7 @@ public final class Database {
     }
 
     public init(path: String) throws {
+        self.path = path
         guard sqlite3_open(path, &handle) == SQLITE_OK else {
             throw Failure.cannotOpen(path)
         }
@@ -74,9 +80,61 @@ public final class Database {
         // opt in — otherwise the composite key tying events to lots silently
         // enforces nothing, and the schema's guarantees quietly evaporate.
         try run("PRAGMA foreign_keys = ON")
+        try registerNameFunctions()
     }
 
     deinit { sqlite3_close(handle) }
+
+    /// Teaches this connection `name_key(text)` and
+    /// `ingredient_name(name, brand)`, the Swift rules from `NameKey` and
+    /// `IngredientName`, so a migration's backfill can apply them to rows
+    /// that are already in the file.
+    ///
+    /// **For migrations and the app's own queries only — never the schema.**
+    /// A view, index, trigger or CHECK that called one of these would only
+    /// work on a connection that registered it: the sqlite3 shell, DB Browser
+    /// or any backup tool would fail on "no such function". That is why keys
+    /// are stored in plain columns, and `NameKeyTests` checks `sqlite_master`
+    /// never mentions either name.
+    private func registerNameFunctions() throws {
+        let flags = SQLITE_UTF8 | SQLITE_DETERMINISTIC
+
+        let nameKey: @convention(c) (OpaquePointer?, Int32, UnsafeMutablePointer<OpaquePointer?>?) -> Void = {
+            context, _, arguments in
+            guard let text = Database.text(arguments, 0) else {
+                sqlite3_result_null(context)
+                return
+            }
+            sqlite3_result_text(context, NameKey.normalize(text), -1, SQLITE_TRANSIENT)
+        }
+        let ingredientName: @convention(c) (OpaquePointer?, Int32, UnsafeMutablePointer<OpaquePointer?>?) -> Void = {
+            context, _, arguments in
+            guard let name = Database.text(arguments, 0) else {
+                sqlite3_result_null(context)
+                return
+            }
+            let brands = Database.text(arguments, 1).map { [$0] } ?? []
+            sqlite3_result_text(context, IngredientName.clean(name: name, brands: brands),
+                                -1, SQLITE_TRANSIENT)
+        }
+
+        guard sqlite3_create_function_v2(handle, "name_key", 1, flags, nil,
+                                         nameKey, nil, nil, nil) == SQLITE_OK,
+              sqlite3_create_function_v2(handle, "ingredient_name", 2, flags, nil,
+                                         ingredientName, nil, nil, nil) == SQLITE_OK
+        else {
+            throw Failure.sql(message: lastError(), statement: "<register name functions>")
+        }
+    }
+
+    /// One argument of a SQL function call as text, or nil for NULL.
+    private static func text(_ arguments: UnsafeMutablePointer<OpaquePointer?>?, _ index: Int) -> String? {
+        guard let value = arguments?[index],
+              sqlite3_value_type(value) != SQLITE_NULL,
+              let raw = sqlite3_value_text(value)
+        else { return nil }
+        return String(cString: raw)
+    }
 
     private func lastError() -> String {
         guard let message = sqlite3_errmsg(handle) else { return "unknown error" }

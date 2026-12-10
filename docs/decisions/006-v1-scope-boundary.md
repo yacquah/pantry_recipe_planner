@@ -63,6 +63,10 @@ reasoning that stops ADR 004 asking for the weight of a tea bag.
   recipes reference the author's own products directly, so nothing in v1 ever
   has to decide whether two rices are interchangeable. Import is what would
   force it.
+
+  *Partly superseded by ADR 013: recipes now reference **ingredients**, so
+  every brand of one food counts. Substitution between different foods stays
+  cut.*
 - **Household sharing, multi-device collaboration.** ADR 005 already produces
   correct merge semantics, so this stays cheap to add later.
 

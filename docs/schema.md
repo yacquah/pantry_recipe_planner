@@ -8,19 +8,27 @@ this file explains the parts that are not obvious from reading it.
 ```
 raw_capture  ──(normalisation)──>  product ──< product_barcode
 (untrusted, append-only)              │
-                                      ├──< lot ──< pantry_event >── recipe
-                                      │                                │
-                                      ├──< piece_weight_curated        └──< recipe_ingredient
+                                      ├──> ingredient ──< recipe_ingredient >── recipe
+                                      ├──< lot ──< pantry_event >───────────────┘
+                                      ├──< piece_weight_curated
                                       ├──< density
                                       └──< shelf_life_by_product
 
 shelf_life_by_class   (keyed by class, not product)
 ```
 
-**product** is the identity of a food, independent of packaging — "Jasmine
-rice", "Clover honey". **lot** is a set of physically interchangeable units of
-that food sharing an expiry date and an open state (ADR 007). **pantry_event**
-is the append-only ledger; everything else is reference data.
+**ingredient** is the food itself, as a recipe names it — "Basmati rice" —
+whatever the brand or pack size (ADR 013). Every product belongs to exactly
+one, and recipe lines ask for ingredients, so a recipe counts every bag of
+the food on the shelf. Names are compared by a stored key
+(`NameKey.normalize`: Unicode NFKC, case and accents folded, spaces
+collapsed), never by a function the schema calls.
+
+**product** is the identity of one thing you can buy, independent of
+packaging — "Jasmine rice", "Clover honey". **lot** is a set of physically
+interchangeable units of that food sharing an expiry date and an open state
+(ADR 007). **pantry_event** is the append-only ledger; everything else is
+reference data.
 
 ## The four load-bearing ideas
 

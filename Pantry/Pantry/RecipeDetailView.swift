@@ -26,7 +26,7 @@ struct RecipeDetailView: View {
     var body: some View {
         Group {
             if let match {
-                page(match, ingredients: match.facts(units: store.recipeUnits))
+                page(match, ingredients: match.facts)
             } else {
                 // Not reachable today — recipes are never deleted — but a
                 // page that silently showed nothing would look like a crash.
