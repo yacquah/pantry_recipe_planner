@@ -16,13 +16,8 @@ import PantryCore
 struct RecipesTab: View {
     let store: PantryStore
 
-    /// The "+" for a new recipe, from the signed-off design. Off, because
-    /// there is no recipe editor for it to open yet — recipes are still
-    /// hand-entered into the database (ADR 006). A button that does nothing
-    /// teaches the owner of the phone to stop pressing it; a `static let`
-    /// keeps the toolbar code in place, compiled and ready, for the day it
-    /// has somewhere to go.
-    static let showsAddRecipe = false
+    /// The editor is open for a new recipe.
+    @State private var adding = false
 
     /// Two columns until the text is so large that a tile would be a few
     /// letters wide; then one, so a name never breaks mid-word.
@@ -40,21 +35,22 @@ struct RecipesTab: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.screenBackground)
             .navigationTitle("Recipes")
-            // The page for a tile, built from its name each time it is shown
+            // The page for a tile, built from its id each time it is shown
             // rather than from the RecipeMatch the tile held. After a cook
             // the store reloads, and a page holding the old match would go on
-            // showing amounts that are no longer in the kitchen.
+            // showing amounts that are no longer in the kitchen. The id, not
+            // the name, because the page's Edit can rename the recipe.
             .navigationDestination(for: RecipeRoute.self) { route in
-                RecipeDetailView(store: store, recipeName: route.name)
+                RecipeDetailView(store: store, recipeId: route.id)
             }
             .toolbar {
-                if Self.showsAddRecipe {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("New recipe", systemImage: "plus") {
-                            // Nothing to open yet; see `showsAddRecipe`.
-                        }
-                    }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("New recipe", systemImage: "plus") { adding = true }
+                        .accessibilityIdentifier("new-recipe")
                 }
+            }
+            .sheet(isPresented: $adding) {
+                RecipeEditor(store: store)
             }
         }
     }
@@ -71,7 +67,7 @@ struct RecipesTab: View {
                         // A link with a value rather than a destination: the
                         // stack builds the page only when a tile is tapped,
                         // not one hidden page per tile on every redraw.
-                        NavigationLink(value: RecipeRoute(name: match.recipe)) {
+                        NavigationLink(value: RecipeRoute(id: match.recipeId)) {
                             RecipeTile(match: match, ingredients: match.facts)
                         }
                         .buttonStyle(.plain)
@@ -112,25 +108,28 @@ struct RecipesTab: View {
         return Array(repeating: GridItem(.flexible(), spacing: 12), count: count)
     }
 
+    /// As plain as the app's other empty screens: what is missing, and the
+    /// one thing to do about it.
     private var empty: some View {
         ContentUnavailableView {
             Label {
                 Text("No recipes yet")
             } icon: {
-                IconTile(symbol: "fork.knife", tint: .accentColor, size: 72)
+                IconTile(symbol: "fork.knife", tint: Theme.accent, size: 72)
             }
-        } description: {
-            Text("Recipes are hand-entered and stored on this device. Import the "
-                 + "starter inventory to see the matcher working.")
+        } actions: {
+            Button("Add a recipe") { adding = true }
+                .buttonStyle(.glassProminent)
+                .accessibilityIdentifier("add-first-recipe")
         }
     }
 }
 
-/// Which recipe page to push. Its own type rather than a bare String, so a
-/// `navigationDestination(for: String.self)` added anywhere else in this
+/// Which recipe page to push. Its own type rather than a bare Int64, so a
+/// `navigationDestination(for: Int64.self)` added anywhere else in this
 /// stack can never catch a recipe's tap by accident.
 struct RecipeRoute: Hashable {
-    let name: String
+    let id: Int64
 }
 
 // MARK: - One tile
@@ -141,14 +140,30 @@ struct RecipeRoute: Hashable {
 /// The icon is tinted by the verdict rather than by the food, as the pantry's
 /// tiles are, so the grid reads as a set of answers at a glance: green to
 /// cook, orange to check, purple to find out, grey for the shop.
+///
+/// A recipe you can cook that would use up food due soon (ADR 014) says so
+/// twice: an orange "Use soon" badge across from the icon, and the food and
+/// when it's due in place of the reason. Option B of the two wireframed, the
+/// owner's pick: a badge is seen from across the grid, where a line of text
+/// has to be read.
 struct RecipeTile: View {
     let match: RecipeMatch
     let ingredients: [IngredientFacts]
 
     var body: some View {
+        let soon = Self.useSoon(verdict: match.verdict, usesSoon: match.usesSoon)
+
         VStack(alignment: .leading, spacing: 8) {
-            IconTile(symbol: RecipeIcon.symbol(for: match.recipe),
-                     tint: match.verdict.fill, size: 42)
+            // The badge shares the icon's row rather than taking one of its
+            // own, so a tile with one is the same height as a tile without.
+            HStack(alignment: .top, spacing: 6) {
+                IconTile(symbol: RecipeIcon.symbol(for: match.recipe),
+                         tint: match.verdict.fill, size: 42)
+                Spacer(minLength: 0)
+                if soon != nil {
+                    useSoonBadge
+                }
+            }
 
             // Room for two lines whether or not the name needs them, so the
             // pills in a row line up across both tiles.
@@ -161,16 +176,28 @@ struct RecipeTile: View {
 
             Spacer(minLength: 2)
 
-            Text(RecipeWording.reason(verdict: match.verdict, ingredients: ingredients))
-                .font(.caption)
-                // A question is purple wherever it appears; every other
-                // reason is plain working, so it stays out of the way.
-                .foregroundStyle(match.verdict == .cannotTell
-                                 ? AnyShapeStyle(StatusTone.question.color)
-                                 : AnyShapeStyle(.secondary))
-                .multilineTextAlignment(.leading)
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
+            if let soon {
+                Text(RecipeWording.useSoonLine(soon))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(StatusTone.soon.color)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    // The badge is hidden from VoiceOver, so this line says
+                    // it all: "Use soon: Spinach, due tomorrow".
+                    .accessibilityLabel(RecipeWording.useSoonSpoken(soon))
+            } else {
+                Text(RecipeWording.reason(verdict: match.verdict, ingredients: ingredients))
+                    .font(.caption)
+                    // A question is purple wherever it appears; every other
+                    // reason is plain working, so it stays out of the way.
+                    .foregroundStyle(match.verdict == .cannotTell
+                                     ? AnyShapeStyle(StatusTone.question.color)
+                                     : AnyShapeStyle(.secondary))
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, minHeight: 196, alignment: .topLeading)
@@ -178,9 +205,35 @@ struct RecipeTile: View {
         // The whole tile is the target, gaps included — without this only
         // the drawn text and icon would answer a tap.
         .contentShape(.rect(cornerRadius: Theme.Radius.tile, style: .continuous))
-        // One stop for VoiceOver: "Jollof-ish rice, Yes, 2 of 2 confirmed".
+        // One stop for VoiceOver: "Jollof-ish rice, Yes, 2 of 2 confirmed",
+        // or "…, Yes, Use soon: Tomato paste and 1 more, due 3 days".
         .accessibilityElement(children: .combine)
         .accessibilityHint("Shows every ingredient")
+    }
+
+    /// Solid orange, which means "soon" everywhere in the app
+    /// (`StatusTone.soon`): this is the recipe that food is waiting for.
+    private var useSoonBadge: some View {
+        Label(RecipeWording.useSoonBadge, systemImage: "clock.fill")
+            .font(.caption2.bold())
+            .labelStyle(.titleAndIcon)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .foregroundStyle(.white)
+            .background(StatusTone.soon.color, in: .capsule)
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+
+    /// The food due soon that the tile should mention, if any.
+    ///
+    /// Only on a recipe that can be cooked — a yes or a probably. Telling
+    /// someone to use up the spinach in a stew they're short for, or can't
+    /// tell about, sends them to the cupboard for nothing. The matcher's
+    /// order draws the same line (`Matcher.ordered`).
+    static func useSoon(verdict: Verdict, usesSoon: UsesSoon?) -> UsesSoon? {
+        verdict == .yes || verdict == .probably ? usesSoon : nil
     }
 }
 

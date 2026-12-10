@@ -1,8 +1,9 @@
 import SwiftUI
 import PantryCore
 
-/// One recipe's page: the answer, every ingredient's working, and the way to
-/// record cooking it.
+/// One recipe's page: the answer, every ingredient's working, the method,
+/// and the way to record cooking it. Edit, at the top, opens the recipe in
+/// `RecipeEditor`.
 ///
 /// The tile in the grid gives one reason; this gives all of them. It is
 /// where "can I cook this?" turns into "I did", so the Cook this button
@@ -10,28 +11,39 @@ import PantryCore
 /// should come after the working has been seen, not instead of it.
 struct RecipeDetailView: View {
     let store: PantryStore
-    let recipeName: String
+    let recipeId: Int64
+
+    @Environment(\.dismiss) private var dismiss
 
     /// The plan being confirmed, if any. Held rather than recomputed on every
     /// body pass — planning reads the database.
     @State private var planning: CookPlan?
+    /// The recipe open in the editor, if any.
+    @State private var editing: EditingRecipe?
+    /// Set by the editor once it has deleted this recipe. The page goes back
+    /// to the tab once the editor has finished closing rather than while it
+    /// is still sliding down: one transition at a time, sheet then page.
+    @State private var deleted = false
 
-    /// Looked up by name on every pass rather than handed over by the tile,
-    /// so the page follows the store: after a cook, the amounts and the
-    /// verdict shown here are the new ones.
+    /// Looked up by id on every pass rather than handed over by the tile,
+    /// so the page follows the store: after a cook or an edit, the amounts,
+    /// the name and the verdict shown here are the new ones.
     private var match: RecipeMatch? {
-        store.recipes.first { $0.recipe == recipeName }
+        store.recipes.first { $0.recipeId == recipeId }
     }
 
     var body: some View {
         Group {
             if let match {
                 page(match, ingredients: match.facts)
+            } else if deleted {
+                // Gone on purpose, and about to go back to the tab: nothing to
+                // say in the moment the editor takes to slide away.
+                Color.clear
             } else {
-                // Not reachable today — recipes are never deleted — but a
-                // page that silently showed nothing would look like a crash.
+                // A page that silently showed nothing would look like a crash.
                 ContentUnavailableView("Recipe not found", systemImage: "fork.knife",
-                                       description: Text("\(recipeName) is no longer stored on this device."))
+                                       description: Text("It's no longer stored on this device."))
             }
         }
         .background {
@@ -54,8 +66,30 @@ struct RecipeDetailView: View {
         // The page ends with its own prominent button, and the floating tab
         // bar would sit right on top of it.
         .toolbarVisibility(.hidden, for: .tabBar)
+        .toolbar {
+            if match != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Edit") {
+                        // Read fresh from the database rather than rebuilt
+                        // from the match, which holds the matcher's view of
+                        // the recipe and not every line as it was typed.
+                        if let draft = store.recipeDraft(recipeId) {
+                            editing = EditingRecipe(id: recipeId, draft: draft)
+                        }
+                    }
+                    .accessibilityIdentifier("edit-recipe")
+                }
+            }
+        }
         .sheet(item: $planning) { plan in
             CookSheet(store: store, plan: plan)
+        }
+        .sheet(item: $editing, onDismiss: {
+            if deleted { dismiss() }
+        }) { editing in
+            RecipeEditor(store: store, editing: editing.id, draft: editing.draft) {
+                deleted = true
+            }
         }
     }
 
@@ -70,7 +104,7 @@ struct RecipeDetailView: View {
             VStack(alignment: .leading, spacing: 16) {
                 header(match, ingredients: ingredients)
 
-                TitledCard(title: "Ingredients") {
+                TitledCard(title: RecipeWording.ingredientsHeading(servings: match.servings)) {
                     Text(RecipeWording.tally(ingredients))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -80,6 +114,20 @@ struct RecipeDetailView: View {
                         if index > 0 { Divider().padding(.leading, 22) }
                         IngredientLine(ingredient, font: .subheadline)
                             .padding(.vertical, 3)
+                    }
+                }
+
+                // Under the ingredients and apart from them: the notes are
+                // never checked against the pantry, so they mustn't look like
+                // more lines the verdict was worked out from.
+                if let notes = match.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !notes.isEmpty {
+                    TitledCard(title: "Method & notes") {
+                        Text(notes)
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("recipe-notes")
                     }
                 }
 
@@ -155,6 +203,13 @@ struct RecipeDetailView: View {
         }
         .padding(.top, 4)
     }
+}
+
+/// The recipe the editor is open on, as the one value `sheet(item:)` needs:
+/// its id, and the draft read from the database when Edit was tapped.
+private struct EditingRecipe: Identifiable {
+    let id: Int64
+    let draft: RecipeDraft
 }
 
 /// A titled card on the plain background: solid, not glass, as the item
