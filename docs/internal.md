@@ -146,6 +146,23 @@ All the same rule, and all easy to undo by accident later:
       amounts", and recipes that use food due soon ranked first (ADR 014).
       Migration 008 rebuilds `recipe` with foreign keys switched off — the
       trap that needed is written up in ADR 009's second addendum.
+- [ ] **Steppers you can feel.** Found on the phone on 11 December: stepping
+      "Cooking for" on the cook sheet changed the number with nothing to mark
+      it, and for a moment it wasn't clear anything had moved. Fix every
+      stepper at once, so they all behave alike:
+      - servings in the recipe editor and the cook sheet;
+      - the count rows under "Used different amounts";
+      - Add's "How many" and units per pack.
+
+      Each change should be felt and seen:
+      - a light tick, `.sensoryFeedback` with `.increase` or `.decrease`;
+      - the number rolling over, `.contentTransition(.numericText())`, and on
+        the cook sheet the amounts below moving with it.
+
+      Both are already used once (the scanner's detection tap, the remaining
+      bar), so this is consistency, not new machinery. The haptic only adds
+      to what's on screen. It is never the only sign of a change, because
+      haptics can be switched off and VoiceOver users need to hear it.
 - [ ] **A shelf-life hint from Open Food Facts.** A new product's Keeps field
       starts at "Not sure yet". Open Food Facts' categories could suggest a
       class — maybe. It would be a hint on the form, under the same
